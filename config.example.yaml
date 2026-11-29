@@ -1,0 +1,16 @@
+title: EmptyCup Demo
+enTitle: EmptyCup Demo
+baseUrl: https://example.com
+
+authorName: Your Name
+authorEmail: you@example.com
+authorLink: https://github.com/you
+github: you
+
+postsPerPage: 10
+
+description: A demo site for the EmptyCup Hakyll theme.
+enDescription: A demo site for the EmptyCup Hakyll theme.
+
+# Utterances comments repo (leave empty to disable)
+utterancesRepo: ""

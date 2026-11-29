@@ -1,0 +1,5 @@
+# 仅把构建产物 public/ 和 nginx 配置放进镜像
+*
+!public/
+!nginx.conf
+!default.conf

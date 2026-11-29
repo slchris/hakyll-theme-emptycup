@@ -1,0 +1,5 @@
+_cache/
+.stack-work/
+public/
+*.hi
+*.o

@@ -1,0 +1,1373 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Main (main) where
+
+import           Control.Exception            (IOException, try)
+import           Control.Monad                (forM, forM_)
+import           System.IO.Unsafe             (unsafePerformIO)
+import           System.Environment           (lookupEnv)
+import qualified Data.Yaml                    as Yaml
+import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
+import           Data.Char                    (isDigit, toLower)
+import           Data.List                    (intercalate, nub, sortBy)
+import           Data.Maybe                   (fromMaybe, mapMaybe)
+import           Data.Ord                     (comparing, Down (..))
+import           Data.Time.Clock              (UTCTime)
+import           Data.Time.Format             (defaultTimeLocale, formatTime,
+                                               parseTimeM)
+import           Data.Time.LocalTime          (ZonedTime)
+import qualified Data.ByteString              as ByteString
+import           Data.Hashable                (hash)
+import qualified Data.Text                    as T
+import qualified Data.Text.IO                 as TIO
+import           System.Directory             (createDirectoryIfMissing,
+                                               doesDirectoryExist, doesFileExist,
+                                               listDirectory)
+import           System.FilePath              (dropExtension, takeBaseName,
+                                               takeDirectory, takeExtension,
+                                               takeFileName, (</>))
+import           System.Exit                  (ExitCode (..))
+import           System.IO                    (hPutStrLn, stderr)
+import           System.Process               (readProcessWithExitCode)
+import           Text.Pandoc                  (runPure)
+import           Text.Pandoc.Definition
+import           Text.Pandoc.Options
+import           Text.Pandoc.Extensions         (Extension (Ext_implicit_figures),
+                                               disableExtension)
+import           Text.Pandoc.Readers          (readMarkdown, readOrg)
+import           Text.Pandoc.Walk             (walk)
+import           Text.Pandoc.Writers          (writeHtml5String)
+
+import           Hakyll
+import           Hakyll.Web.Pandoc            (defaultHakyllReaderOptions,
+                                               defaultHakyllWriterOptions)
+
+--------------------------------------------------------------------------------
+-- 站点配置（从 config.yaml 读取；可用环境变量 SITE_CONFIG 指定路径）
+--------------------------------------------------------------------------------
+
+data SiteConfig = SiteConfig
+  { cfgTitle        :: String
+  , cfgEnTitle      :: String
+  , cfgBaseUrl      :: String
+  , cfgAuthorName   :: String
+  , cfgAuthorEmail  :: String
+  , cfgAuthorLink   :: String
+  , cfgGithub       :: String
+  , cfgPostsPerPage :: Int
+  , cfgDesc         :: String
+  , cfgEnDesc       :: String
+  , cfgUtterances   :: String
+  } deriving (Show)
+
+-- 一次性加载（全局只读）
+siteConfig :: SiteConfig
+siteConfig = unsafePerformIO loadConfig
+{-# NOINLINE siteConfig #-}
+
+loadConfig :: IO SiteConfig
+loadConfig = do
+  path <- fromMaybe "config.yaml" <$> lookupEnv "SITE_CONFIG"
+  exists <- doesFileExist path
+  if exists
+    then do
+      raw <- ByteString.readFile path
+      case Yaml.decodeEither' raw of
+        Left err -> ioError (userError ("读取 " ++ path ++ " 失败: " ++ show err))
+        Right c  -> pure c
+    else do
+      hPutStrLn stderr ("[warn] 未找到 " ++ path ++ "，使用内置默认配置")
+      pure defaultConfig
+
+defaultConfig :: SiteConfig
+defaultConfig = SiteConfig
+  { cfgTitle        = "EmptyCup"
+  , cfgEnTitle      = "EmptyCup"
+  , cfgBaseUrl      = "https://example.com"
+  , cfgAuthorName   = "Your Name"
+  , cfgAuthorEmail  = "you@example.com"
+  , cfgAuthorLink   = "https://github.com/you"
+  , cfgGithub       = "you"
+  , cfgPostsPerPage = 10
+  , cfgDesc         = ""
+  , cfgEnDesc       = ""
+  , cfgUtterances   = ""
+  }
+
+-- 兼容原有常量名（内部各处使用）
+siteTitle :: String
+siteTitle = cfgTitle siteConfig
+
+enSiteTitle :: String
+enSiteTitle = cfgEnTitle siteConfig
+
+siteBaseUrl :: String
+siteBaseUrl = cfgBaseUrl siteConfig
+
+authorName :: String
+authorName = cfgAuthorName siteConfig
+
+authorEmail :: String
+authorEmail = cfgAuthorEmail siteConfig
+
+authorLink :: String
+authorLink = cfgAuthorLink siteConfig
+
+githubUser :: String
+githubUser = cfgGithub siteConfig
+
+postsPerPage :: Int
+postsPerPage = cfgPostsPerPage siteConfig
+
+-- 从 config.yaml 解析（缺失字段用默认值）
+instance FromJSON SiteConfig where
+  parseJSON = withObject "SiteConfig" $ \o -> do
+    d <- o .:? "postsPerPage" .!= 10
+    t <- o .:? "title" .!= ("My Blog" :: String)
+    et <- o .:? "enTitle" .!= t
+    bu <- o .:? "baseUrl" .!= ("https://example.com" :: String)
+    an <- o .:? "authorName" .!= ("Your Name" :: String)
+    ae <- o .:? "authorEmail" .!= ("you@example.com" :: String)
+    al <- o .:? "authorLink" .!= ("" :: String)
+    gh <- o .:? "github" .!= ("" :: String)
+    de <- o .:? "description" .!= ("" :: String)
+    ede <- o .:? "enDescription" .!= de
+    ut <- o .:? "utterancesRepo" .!= ("" :: String)
+    pure SiteConfig
+      { cfgTitle = t, cfgEnTitle = et, cfgBaseUrl = bu
+      , cfgAuthorName = an, cfgAuthorEmail = ae, cfgAuthorLink = al
+      , cfgGithub = gh, cfgPostsPerPage = d
+      , cfgDesc = de, cfgEnDesc = ede, cfgUtterances = ut }
+
+--------------------------------------------------------------------------------
+-- 文章摘要（脱离 Hakyll 的 YAML 元数据，直接从 Pandoc Meta 生成）
+--------------------------------------------------------------------------------
+
+data PostInfo = PostInfo
+  { piUrl        :: String
+  , piTitle      :: String
+  , piDate       :: String   -- YYYY-MM-DD（用于排序/显示/分组）
+  , piRawDate    :: String   -- 原始日期串（含时分秒与时区，供 RSS）
+  , piDesc       :: String
+  , piTags       :: [String]
+  , piCategories :: [String]
+  , piSeries     :: [String]
+  }
+
+--------------------------------------------------------------------------------
+-- 主入口
+--------------------------------------------------------------------------------
+
+main :: IO ()
+main = do
+  tagList   <- collectTermsFor "tags" False
+  catList   <- collectTermsFor "categories" False
+  serList   <- collectTermsFor "series" False
+  etagList  <- collectTermsFor "tags" True
+  ecatList  <- collectTermsFor "categories" True
+  eserList  <- collectTermsFor "series" True
+  count     <- countPosts
+  imgs      <- collectImages
+  hakyllWith config $
+    rules tagList catList serList etagList ecatList eserList count imgs
+
+-- 递归收集 content/ 下所有位图（png/jpg/jpeg/webp）
+collectImages :: IO [FilePath]
+collectImages = go "content"
+  where
+    rasters = [".png",".jpg",".jpeg",".PNG",".JPG",".JPEG",".webp"]
+    go dir = do
+      exists <- doesDirectoryExist dir
+      if not exists then return [] else do
+        entries <- listDirectory dir
+        fmap concat $ forM entries $ \e -> do
+          let p = dir </> e
+          isDir <- doesDirectoryExist p
+          if isDir then go p
+            else return (if takeExtension p `elem` rasters then [p] else [])
+
+postDirs :: FilePath -> IO [FilePath]
+postDirs dir = do
+  exists <- doesDirectoryExist dir
+  if not exists then return [] else do
+    entries <- listDirectory dir
+    fmap concat $ forM entries $ \e -> do
+      let p = dir </> e
+      isDir <- doesDirectoryExist p
+      return (if isDir then [p] else [])
+
+-- 统计文章数以规划分页（排除英文版）
+countPosts :: IO Int
+countPosts = length . filter (not . isInfix ".en.") <$> postFiles "content/posts"
+
+-- 扫描 content/posts 下所有 .org/.md，读取某类 term（tags/categories/series）
+collectTerms :: String -> IO [String]
+collectTerms field = collectTermsFor field False
+
+-- en=True 只取英文文章的术语
+collectTermsFor :: String -> Bool -> IO [String]
+collectTermsFor field en = do
+  files <- postFiles "content/posts"
+  termLists <- forM files $ \fp -> do
+    let isEn = ".en." `isInfix` takeFileName fp || ".en.md" `isInfix` fp
+    if isEn /= en then return [] else do
+      raw <- TIO.readFile fp
+      let (t, c, s) = parseOrgTerms (T.unpack raw)
+      return $ case field of
+        "tags"       -> t
+        "categories" -> c
+        "series"     -> s
+        _            -> []
+  return (nub (concat termLists))
+
+postFiles :: FilePath -> IO [FilePath]
+postFiles dir = do
+  exists <- doesDirectoryExist dir
+  if not exists then return [] else do
+    entries <- listDirectory dir
+    fmap concat $ forM entries $ \e -> do
+      let p = dir </> e
+      isDir <- doesDirectoryExist p
+      if isDir
+        then do
+          fs <- listDirectory p
+          return [ p </> f | f <- fs
+                 , takeExtension f `elem` [".org", ".md"] ]
+        else return (if takeExtension p `elem` [".org", ".md"] then [p] else [])
+
+rules :: [String] -> [String] -> [String] -> [String] -> [String] -> [String] -> Int -> [FilePath] -> Rules ()
+rules allTags allCats allSeries enTags enCats enSeries postCount imagePaths = do
+  -- 静态资源
+  match "css/**"                $ route idRoute >> compile copyFileCompiler
+  match "js/**"                 $ route idRoute >> compile copyFileCompiler
+  match "lib/**"                $ route idRoute >> compile copyFileCompiler
+  match "images/**"             $ route idRoute >> compile copyFileCompiler
+  match "favicon-*"             $ route idRoute >> compile copyFileCompiler
+  match "apple-touch-icon.png"  $ route idRoute >> compile copyFileCompiler
+  match "android-chrome-*.png"  $ route idRoute >> compile copyFileCompiler
+  match "mstile-*.png"          $ route idRoute >> compile copyFileCompiler
+  match "safari-pinned-tab.svg" $ route idRoute >> compile copyFileCompiler
+  match "favicon.ico"           $ route idRoute >> compile copyFileCompiler
+  match "browserconfig.xml"     $ route idRoute >> compile copyFileCompiler
+  match "site.webmanifest"      $ route idRoute >> compile copyFileCompiler
+  match "CNAME"                 $ route idRoute >> compile copyFileCompiler
+  match "*.asc"                 $ route idRoute >> compile copyFileCompiler
+
+  -- 模板
+  match "templates/*" $ compile templateBodyCompiler
+
+  -- 文章：md 与 org 都支持
+  match ("content/posts/**.org" .||. "content/posts/**.md") $ do
+    route postRoute
+    compile $ do
+      rawText <- getResourceString
+      pandocItem <- readPandocAny
+      let raw = itemBody rawText
+          terms = parseOrgTerms raw
+          (withIds, tocHtml) = addHeadingIds (itemBody pandocItem)
+          pandocWithToc = fmap (const withIds) pandocItem
+      ident <- getUnderlying
+      let fpName = takeFileName (toFilePath ident)
+          isEn = ".en." `isInfix` fpName
+          prefix = if isEn then "en/" else ""
+      ctx0 <- pandocContext pandocItem
+      let ctx = ctx0 <> baseTemplateFor isEn
+      metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms :: String)
+      saveSnapshot "meta" metaItem
+      -- 系列导航（同语言）
+      allInfos <- loadPostInfosFor isEn
+      mUrl <- getRoute ident
+      let (curTags, curCats, curSeries) = terms
+          curUrl = maybe "/" id mUrl
+          seriesNav = if null curSeries then ""
+                      else renderSeriesNav (head curSeries) curUrl allInfos
+          ogImage = ogImageFor curUrl raw
+          tagsHtml = renderTermsP prefix "tags" "" curTags
+          catsHtml = renderTermsP prefix "categories" "" curCats
+      ( renderHtml pandocWithToc
+          >>= saveSnapshot "content"
+          >>= loadAndApplyTemplate "templates/post.html"
+                ( ctx <> constField "toc" tocHtml
+                     <> constField "hasToc" (if null tocHtml then "" else "1")
+                     <> constField "seriesNav" seriesNav
+                     <> constField "postTags" tagsHtml
+                     <> constField "postCategories" catsHtml )
+          >>= loadAndApplyTemplate "templates/default.html"
+                (constField "ogImage" ogImage <> ctx <> constField "isPost" "1") )
+
+  -- 文章内位图：复制原图（供 lightbox 的原图链接）
+  match ("content/**.png" .||. "content/**.jpg"
+     .||. "content/**.jpeg" .||. "content/**.PNG"
+     .||. "content/**.JPG" .||. "content/**.JPEG"
+     .||. "content/**.webp") $ do
+    route postImageRoute
+    compile copyFileCompiler
+
+  -- webp 展示变体（启动时扫描，逐张生成）
+  forM_ imagePaths $ \fp -> create [fromFilePath (webpDest fp)] $ do
+    route idRoute
+    compile $ do
+      bytes <- unsafeCompiler (makeWebpBytes fp)
+      makeItem bytes
+
+  -- 需要 imagePath 与输出同名的路由（create 已指定），此处略
+
+  -- 独立页面
+  match (("content/**.org" .||. "content/**.md")
+     .&&. complement "content/posts/**"
+     .&&. complement "content/_index.md"
+     .&&. complement "content/_index.en.md") $ do
+    route pageRoute
+    compile $ do
+      pandocItem <- readPandocAny
+      ctx <- pandocContext pandocItem
+      renderHtml pandocItem
+        >>= loadAndApplyTemplate "templates/page.html" ctx
+        >>= loadAndApplyTemplate "templates/default.html" ctx
+
+  -- 中文站页面
+  languageSite "" False "所有文章" "标签" "分类" "系列"
+    allTags allCats allSeries postCount
+
+  -- 英文站页面（/en/）
+  languageSite "en/" True "All Posts" "Tags" "Categories" "Series"
+    enTags enCats enSeries postCount
+
+--------------------------------------------------------------------------------
+-- 文章列表装配
+--------------------------------------------------------------------------------
+
+-- 文章源文件（md/org）的匹配模式，供 loadAllSnapshots 使用
+postSourcePattern :: Pattern
+postSourcePattern = "content/posts/**.org" .||. "content/posts/**.md"
+
+-- 从 "meta" 快照提取文章信息，按日期倒序。en=False 取中文，True 取英文
+loadPostInfosFor :: Bool -> Compiler [PostInfo]
+loadPostInfosFor en = do
+  items <- loadAllSnapshots postSourcePattern "meta"
+  infos <- forM items $ \item -> do
+    let (title, dateS, desc, tags, cats, seri) = decodeMeta (itemBody item)
+    murl <- getRoute (itemIdentifier item)
+    let url = maybe "/" id murl
+    return $ PostInfo url title (dateKey dateS) dateS desc tags cats seri
+  let picked = filter (\p -> isInfix "en/posts/" (piUrl p) == en) infos
+  return $ sortBy (comparing (Down . piDate)) picked
+
+loadPostInfos :: Compiler [PostInfo]
+loadPostInfos = loadPostInfosFor False
+
+-- Meta <-> String 编解码（tab 分隔，字段内去除换行）
+encodeMeta :: Pandoc -> String
+encodeMeta doc =
+  encodeMetaWithTerms doc ([], [], [])
+
+encodeMetaWithTerms :: Pandoc -> ([String], [String], [String]) -> String
+encodeMetaWithTerms doc (tags, cats, seri) =
+  let m = getMeta doc
+  in intercalate "\t"
+       [ sanitize (metaString "title" m)
+       , sanitize (metaString "date" m)
+       , sanitize (metaString "description" m)
+       , sanitize (intercalate "," tags)
+       , sanitize (intercalate "," cats)
+       , sanitize (intercalate "," seri) ]
+  where
+    sanitize = map (\c -> if c == '\t' || c == '\n' then ' ' else c)
+
+-- 解析文章头部术语，兼容 Org 关键字与 Hugo YAML frontmatter
+parseOrgTerms :: String -> ([String], [String], [String])
+parseOrgTerms raw =
+  ( collect "tags" "TAGS"
+  , collect "categories" "CATEGORIES"
+  , collect "series" "SERIES" )
+  where
+    lns = lines raw
+    collect yamlKey orgKey = nub (orgVals orgKey ++ yamlVals yamlKey)
+
+    -- Org: #+TAGS: a b c  或  #+TAGS[]: a b c
+    orgVals key =
+      let prefixes = [ "#+" ++ key ++ ":", "#+" ++ key ++ "[]:" ]
+          vals = [ dropWhile (== ' ') (drop (length pfx) (dropWhile (== ' ') ln))
+                 | ln <- lns, pfx <- prefixes, pfx `isPrefixOf` (dropWhile (== ' ') ln) ]
+      in concatMap (filter (not . null) . wordsBy (== ' ')) vals
+
+    -- YAML: tags: ["a", "b"]  或  tags: [a, b]  或  tags: a, b（仅限 frontmatter 内）
+    yamlVals key =
+      case [ ln | ln <- takeWhile (/= "---") (drop 1 (dropWhile (/= "---") lns))
+                , (key ++ ":") `isPrefixOf` ln ] of
+        (ln:_) -> parseYamlList (dropWhile (== ' ') (drop (length key + 1) ln))
+        []     -> []
+
+    parseYamlList v =
+      let v' = dropWhile (`elem` ("[]" :: String)) (trim v)
+          v'' = reverse (dropWhile (`elem` ("[]" :: String)) (reverse v'))
+      in filter (not . null) . map (trim . dropAroundQuotes) $ splitOn ',' v''
+
+    trim = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
+    dropAroundQuotes s =
+      let t = trim s
+      in if length t >= 2 && head t == '"' && last t == '"' then init (tail t) else t
+
+    isPrefixOf p s = take (length p) s == p
+
+-- 按分隔符切分（保留非空段）
+wordsBy :: (Char -> Bool) -> String -> [String]
+wordsBy p = filter (not . null) . splitWs
+  where
+    splitWs [] = [""]
+    splitWs (c:cs)
+      | p c       = "" : splitWs cs
+      | otherwise = let (w:ws) = splitWs cs in (c:w) : ws
+
+decodeMeta :: String -> (String, String, String, [String], [String], [String])
+decodeMeta s =
+  case splitOn '\t' s of
+    (a:b:c:d:e:f:_) -> (a, b, c, splitList d, splitList e, splitList f)
+    _               -> ("", "", "", ([] :: [String]), [], [])
+  where splitList = filter (not . null) . splitOn ','
+
+-- 从 Pandoc Meta 读取列表字段（兼容 MetaList / MetaInlines）
+metaList :: T.Text -> Meta -> [String]
+metaList k m = case lookupMeta k m of
+  Just (MetaList xs)         -> mapMaybe metaToStr xs
+  Just (MetaInlines ils)     -> [T.unpack (stringifyInlines ils)]
+  Just (MetaString s)        -> [T.unpack s]
+  _                          -> []
+  where
+    metaToStr (MetaString s)    = Just (T.unpack s)
+    metaToStr (MetaInlines ils) = Just (T.unpack (stringifyInlines ils))
+    metaToStr (MetaBlocks [Para ils]) = Just (T.unpack (stringifyInlines ils))
+    metaToStr _                 = Nothing
+
+splitOn :: Char -> String -> [String]
+splitOn _ [] = [""]
+splitOn d str =
+  case break (== d) str of
+    (a, [])      -> [a]
+    (a, _:rest)  -> a : splitOn d rest
+
+-- content 快照（已渲染 HTML），供 RSS 使用
+loadContentBodies :: Compiler [(Identifier, String)]
+loadContentBodies = do
+  items <- loadAllSnapshots postSourcePattern "content"
+  return [ (itemIdentifier i, itemBody i) | i <- items ]
+
+-- 分页数量
+numPages :: Int -> Int
+numPages total = max 1 ((total + postsPerPage - 1) `div` postsPerPage)
+
+-- 生成分页导航（绝对路径，首页 = /index.html，其余 /page/N/index.html）
+renderPager :: String -> Int -> Int -> String
+renderPager prefix cur total
+  | total <= 1 = ""
+  | otherwise =
+      "<nav class=\"pagination\" aria-label=\"pagination\">"
+      ++ prevLink ++ pageLinks ++ nextLink
+      ++ "</nav>"
+  where
+    hrefFor n = if n == 1 then "/" ++ prefix ++ "index.html"
+                else "/" ++ prefix ++ "page/" ++ show n ++ "/index.html"
+    prevLink = if cur > 1
+      then "<a class=\"page-link page-prev\" href=\"" ++ hrefFor (cur-1) ++ "\" rel=\"prev\">‹</a>"
+      else ""
+    nextLink = if cur < total
+      then "<a class=\"page-link page-next\" href=\"" ++ hrefFor (cur+1) ++ "\" rel=\"next\">›</a>"
+      else ""
+    pageLinks = concatMap link [1 .. total]
+    link n
+      | n == cur  = "<span class=\"page-link current\" aria-current=\"page\">" ++ show n ++ "</span>"
+      | otherwise = "<a class=\"page-link\" href=\"" ++ hrefFor n ++ "\">" ++ show n ++ "</a>"
+
+renderPostList :: Template -> [PostInfo] -> Compiler String
+renderPostList = renderPostListP ""
+
+renderPostListP :: String -> Template -> [PostInfo] -> Compiler String
+renderPostListP prefix tpl infos = do
+  rendered <- forM infos $ \p -> do
+    let catsHtml = intercalate ", "
+          [ "<a href=\"/" ++ prefix ++ "categories/" ++ slug c ++ ".html\">" ++ escHTML c ++ "</a>"
+          | c <- piCategories p ]
+        ctx = constField "url" ("/" ++ piUrl p)
+           <> constField "title" (piTitle p)
+           <> constField "date" (piDate p)
+           <> constField "description" (piDesc p)
+           <> constField "categories" catsHtml
+    item <- applyTemplate tpl ctx =<< makeItem ("" :: String)
+    return (itemBody item)
+  return (concat rendered)
+
+-- 计算文章 OG 分享图：正文首图（webp，绝对 URL），否则站点默认图
+ogImageFor :: String -> String -> String
+ogImageFor postUrl raw =
+  case firstLocalImage raw of
+    Just src ->
+      let dir = takeDirectory postUrl           -- posts/xxx
+          clean = if "./" `isPrefixOf` src then drop 2 src else src
+          fname = dropExtension clean ++ ".webp"
+      in siteBaseUrl ++ "/" ++ dir ++ "/" ++ fname
+    Nothing -> siteBaseUrl ++ "/images/og-default.png"
+
+-- 从 markdown/org 源找第一张本地位图
+firstLocalImage :: String -> Maybe String
+firstLocalImage raw =
+  case [ c | c <- allLinks raw, isImg c, not (isRemote c) ] of
+    (x:_) -> Just x
+    []    -> Nothing
+  where
+    -- 收集所有 ![alt](url) 里的 url
+    allLinks [] = []
+    allLinks ('!':'[':rest) =
+      let afterAlt = dropWhile (/= ']') rest
+      in case afterAlt of
+           (']':'(':r) ->
+             let url = takeWhile (\c -> c /= ')' && c /= ' ' && c /= '"') r
+             in url : allLinks (drop 1 (dropWhile (/= ')') r))
+           _ -> allLinks rest
+    allLinks (_:rest) = allLinks rest
+    isImg c = any (`isInfix` map toLower c) [".png",".jpg",".jpeg",".webp"]
+    isRemote c = ("http://" `isPrefixOf` c) || ("https://" `isPrefixOf` c) || ("//" `isPrefixOf` c)
+
+escHTML :: String -> String
+escHTML = concatMap (\c -> case c of
+  '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
+
+-- 首页右侧栏：标签云 + 订阅
+renderSidebar :: [PostInfo] -> String
+renderSidebar = renderSidebarP ""
+
+renderSidebarP :: String -> [PostInfo] -> String
+renderSidebarP prefix infos =
+  let counts = take 12 (termCounts piTags infos)
+      tagsHtml = concatMap tagLi counts
+      tagLi (t, n) =
+        "<li><a href=\"/" ++ prefix ++ "tags/" ++ slug t ++ ".html\">#" ++ escHTML t
+        ++ "<span class=\"rail-count\">" ++ show n ++ "</span></a></li>"
+      lblTag = if null prefix then "标签" else "Tags"
+      lblSub = if null prefix then "订阅" else "Subscribe"
+      lblMail = if null prefix then "邮件" else "Email"
+  in "<aside class=\"side-rail\" aria-label=\"sidebar\">"
+     ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblTag ++ "</h2>"
+     ++ "<ul class=\"rail-tags\">" ++ tagsHtml ++ "</ul></section>"
+     ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblSub ++ "</h2>"
+     ++ "<ul class=\"rail-links\">"
+     ++ "<li><a href=\"/" ++ prefix ++ "index.xml\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-rss\"/></svg><span>RSS</span></a></li>"
+     ++ "<li><a href=\"https://github.com/" ++ githubUser ++ "\" target=\"_blank\" rel=\"noopener noreferrer\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-github\"/></svg><span>GitHub</span></a></li>"
+     ++ "<li><a href=\"mailto:mailto:chris@lesscrowds.org\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-mail\"/></svg><span>" ++ lblMail ++ "</span></a></li>"
+     ++ "</ul></section></aside>"
+
+-- 归档列表：按年分组
+renderArchive :: [PostInfo] -> String
+renderArchive = renderArchiveP ""
+
+renderArchiveP :: String -> [PostInfo] -> String
+renderArchiveP _prefix infos = concatMap renderYear (groupByYear infos)
+  where
+    renderYear (year, ps) =
+      "<section class=\"year-group\"><h2 class=\"year-title\">" ++ year ++ "</h2>"
+      ++ "<ul class=\"archive-list\">"
+      ++ concatMap item ps
+      ++ "</ul></section>"
+    item p = "<li><a href=\"/" ++ piUrl p ++ "\">" ++ esc (piTitle p) ++ "</a>"
+          ++ "<time datetime=\"" ++ piDate p ++ "\">" ++ drop 5 (piDate p) ++ "</time></li>"
+    esc = concatMap (\c -> case c of
+             '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; _ -> [c])
+    groupByYear = foldr step []
+    step p [] = [(take 4 (piDate p), [p])]
+    step p acc@((y, ps):rest)
+      | take 4 (piDate p) == y = (y, ps ++ [p]) : rest
+      | otherwise             = (take 4 (piDate p), [p]) : acc
+
+-- slug：把任意标题转成 URL 片段（保留中文，空格转 -）
+slug :: String -> String
+slug = map (\c -> if c == ' ' then '-' else c) . filter keep
+  where keep c = c /= '/' && c /= '#' && c /= '?'
+
+-- 生成某类 taxonomy 的总览页 + 每个 term 页
+-- 为一种语言生成首页 / 分页 / RSS / 归档 / 分类法页面
+languageSite :: String -> Bool -> String -> String -> String -> String
+             -> [String] -> [String] -> [String] -> Int -> Rules ()
+languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSeries postCount = do
+  let siteT = if en then enSiteTitle else siteTitle
+      ctx = baseTemplateFor en
+      lc  = langContext en
+      pageTitle n = if n == 1 then siteT else siteT ++ " · " ++ show n
+
+  -- 首页
+  create [fromFilePath (prefix ++ "index.html")] $ do
+    route idRoute
+    compile $ do
+      infos <- loadPostInfosFor en
+      itemTpl <- loadBody "templates/post-item.html"
+      list <- renderPostListP prefix itemTpl (take postsPerPage infos)
+      let pager = renderPager prefix 1 (numPages (length infos))
+          sidebar = renderSidebarP prefix infos
+      makeItem ""
+        >>= loadAndApplyTemplate "templates/home.html"
+              ( ctx <> constField "posts" list
+             <> constField "pager" pager
+             <> constField "sidebar" sidebar
+             <> constField "title" siteT )
+        >>= loadAndApplyTemplate "templates/default.html"
+              (ctx <> constField "title" siteT)
+
+  -- 分页
+  forM_ [2 .. numPages postCount] $ \n -> create [fromFilePath (prefix ++ "page/" ++ show n ++ "/index.html")] $ do
+    route idRoute
+    compile $ do
+      infos <- loadPostInfosFor en
+      let total = numPages (length infos)
+      if n > total
+        then makeItem "" >>= loadAndApplyTemplate "templates/default.html"
+               (ctx <> constField "title" siteT)
+        else do
+          itemTpl <- loadBody "templates/post-item.html"
+          let chunk = take postsPerPage (drop ((n-1)*postsPerPage) infos)
+              pager = renderPager prefix n total
+              sidebar = renderSidebarP prefix infos
+          list <- renderPostListP prefix itemTpl chunk
+          makeItem ""
+            >>= loadAndApplyTemplate "templates/home.html"
+                  ( ctx <> constField "posts" list
+                 <> constField "pager" pager
+                 <> constField "sidebar" sidebar
+                 <> constField "title" (pageTitle n) )
+            >>= loadAndApplyTemplate "templates/default.html"
+                  (ctx <> constField "title" siteT)
+
+  -- RSS
+  create [fromFilePath (prefix ++ "index.xml")] $ do
+    route idRoute
+    compile $ do
+      infos <- take 20 <$> loadPostInfosFor en
+      bodies <- loadContentBodies
+      makeItem (renderFeedFor en infos bodies)
+
+  -- 归档
+  create [fromFilePath (prefix ++ "posts.html")] $ do
+    route idRoute
+    compile $ do
+      infos <- loadPostInfosFor en
+      makeItem ""
+        >>= loadAndApplyTemplate "templates/list.html"
+              ( ctx <> constField "title" allPostsLabel
+             <> constField "items" (renderArchiveP prefix infos) )
+        >>= loadAndApplyTemplate "templates/default.html"
+              (ctx <> constField "title" allPostsLabel)
+
+  -- 分类法
+  taxonomyPages prefix en "tags" tagLabel piTags eTags
+  taxonomyPages prefix en "categories" catLabel piCategories eCats
+  taxonomyPages prefix en "series" serLabel piSeries eSeries
+
+taxonomyPages :: String -> Bool -> String -> String -> (PostInfo -> [String]) -> [String] -> Rules ()
+taxonomyPages prefix en dirName label extractor allTerms = do
+  -- 总览页 <prefix>dir.html
+  create [fromFilePath (prefix ++ dirName ++ ".html")] $ do
+    route idRoute
+    compile $ do
+      infos <- loadPostInfosFor en
+      let counts = termCounts extractor infos
+          items  = concatMap (renderTermLink prefix dirName) counts
+          body   = "<ul class=\"term-grid\">" ++ items ++ "</ul>"
+      makeItem ""
+        >>= loadAndApplyTemplate "templates/list.html"
+              ( baseTemplateFor en <> constField "title" label
+             <> constField "items" body )
+        >>= loadAndApplyTemplate "templates/default.html"
+              (baseTemplateFor en <> constField "title" label)
+  -- 每个 term 单独页面
+  forM_ allTerms $ \term -> create [fromFilePath (prefix ++ dirName ++ "/" ++ slug term ++ ".html")] $ do
+    route idRoute
+    compile $ do
+      infos <- loadPostInfosFor en
+      itemTpl <- loadBody "templates/post-item.html"
+      let matched = filter (\p -> term `elem` extractor p) infos
+      list <- renderPostListP prefix itemTpl matched
+      makeItem ""
+        >>= loadAndApplyTemplate "templates/list.html"
+              ( baseTemplateFor en <> constField "title" (label ++ "：" ++ term)
+             <> constField "items" ("<div class=\"post-list\">" ++ list ++ "</div>") )
+        >>= loadAndApplyTemplate "templates/default.html"
+              (baseTemplateFor en <> constField "title" (label ++ "：" ++ term))
+
+
+termCounts :: (PostInfo -> [String]) -> [PostInfo] -> [(String, Int)]
+termCounts extractor infos =
+  let pairs = [ (t, 1 :: Int) | p <- infos, t <- extractor p ]
+      summed = foldr (\(t, n) acc ->
+                 case lookup t acc of
+                   Just _  -> map (\(k,v) -> if k == t then (k, v+n) else (k,v)) acc
+                   Nothing -> (t, n) : acc) [] pairs
+  in sortBy (comparing (Down . snd)) summed
+
+renderTermLink :: String -> String -> (String, Int) -> String
+renderTermLink prefix dirName (t, n) =
+  "<li><a href=\"/" ++ prefix ++ dirName ++ "/" ++ slug t ++ ".html\">"
+  ++ t ++ " <span class=\"term-count\">" ++ show n ++ "</span></a></li>"
+
+-- RSS
+renderFeed :: [PostInfo] -> [(Identifier, String)] -> String
+renderFeed = renderFeedFor False
+
+renderFeedFor :: Bool -> [PostInfo] -> [(Identifier, String)] -> String
+renderFeedFor en infos bodies = unlines $
+  [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+  , "<rss xmlns:atom=\"http://www.w3.org/2005/Atom\" version=\"2.0\"><channel>"
+  , "<title>" ++ escXML (if en then enSiteTitle else siteTitle) ++ "</title>"
+  , "<link>" ++ escXML (withSlash siteBaseUrl ++ (if en then "en/" else "")) ++ "</link>"
+  , "<description>" ++ escXML feedDesc ++ "</description>"
+  , "<language>" ++ (if en then "en" else "zh-CN") ++ "</language>"
+  , "<managingEditor>" ++ escXML (authorEmail ++ " (" ++ authorName ++ ")") ++ "</managingEditor>"
+  , "<webMaster>" ++ escXML (authorEmail ++ " (" ++ authorName ++ ")") ++ "</webMaster>"
+  , "<generator>Hakyll</generator>"
+  , "<lastBuildDate>" ++ rfc822 (case infos of (p:_) -> piRawDate p; [] -> "") ++ "</lastBuildDate>"
+  , "<atom:link href=\"" ++ escXML (withSlash siteBaseUrl ++ (if en then "en/" else "") ++ "index.xml") ++ "\" rel=\"self\" type=\"application/rss+xml\" />"
+  ] ++ concatMap entry infos ++
+  [ "</channel></rss>" ]
+  where
+    feedDesc = if en
+      then if null (cfgEnDesc siteConfig) then cfgDesc siteConfig else cfgEnDesc siteConfig
+      else cfgDesc siteConfig
+    bodyMap = map (\(i, b) -> (toFilePath i, b)) bodies
+    entry p =
+      let link = withSlash siteBaseUrl ++ piUrl p
+          fullBody = lookupBody p bodyMap
+      in [ "<item>"
+         , "<title>" ++ escXML (piTitle p) ++ "</title>"
+         , "<link>" ++ escXML link ++ "</link>"
+         , "<pubDate>" ++ rfc822 (piRawDate p) ++ "</pubDate>"
+         , "<guid>" ++ escXML link ++ "</guid>"
+         , "<description>" ++ escXML (if null fullBody then piDesc p else fullBody) ++ "</description>"
+         , "</item>"
+         ]
+
+escXML :: String -> String
+escXML = concatMap escape
+  where
+    escape '<'  = "&lt;"
+    escape '>'  = "&gt;"
+    escape '&'  = "&amp;"
+    escape '"'  = "&quot;"
+    escape '\'' = "&#39;"
+    escape c    = [c]
+
+-- 用文章目录（去掉扩展名后）匹配 content 快照的 identifier
+lookupBody :: PostInfo -> [(String, String)] -> String
+lookupBody p bodyMap =
+  let target = dropExt ("content/" ++ piUrl p)   -- content/posts/xxx/index
+  in case [ b | (fp, b) <- bodyMap, dropExt fp == target ] of
+       (b:_) -> b
+       []    -> ""
+  where
+    dropExt = reverse . dropWhile (/= '.') . reverse
+
+withSlash :: String -> String
+withSlash s = if not (null s) && last s == '/' then s else s ++ "/"
+
+-- 把 ISO/日期串转成 RFC822（RSS pubDate）
+rfc822 :: String -> String
+rfc822 raw =
+  case parseRaw of
+    Just s  -> s
+    Nothing -> fallback
+  where
+    -- 支持 2024-12-31T10:36:21+08:00 与 2024-12-31
+    parseRaw =
+      let iso = "%Y-%m-%dT%H:%M:%S%z"
+          isoZ = "%Y-%m-%dT%H:%M:%SZ"
+          day = "%Y-%m-%d"
+          fmt = "%a, %d %b %Y %H:%M:%S %z"
+      in firstJust
+           [ fmap (formatTime defaultTimeLocale fmt)
+               (parseTimeM True defaultTimeLocale iso raw :: Maybe ZonedTime)
+           , fmap (formatTime defaultTimeLocale fmt)
+               (parseTimeM True defaultTimeLocale isoZ raw :: Maybe UTCTime)
+           , fmap (formatTime defaultTimeLocale fmt)
+               (parseTimeM True defaultTimeLocale day raw :: Maybe UTCTime)
+           ]
+    fallback = take 10 raw
+    firstJust xs = case filter (/= Nothing) xs of
+                     (Just x:_) -> Just x
+                     _          -> Nothing
+
+
+
+--------------------------------------------------------------------------------
+-- Pandoc 读取：md 与 org 分流
+--------------------------------------------------------------------------------
+
+readPandocAny :: Compiler (Item Pandoc)
+readPandocAny = do
+  ident <- getUnderlying
+  bodyItem <- getResourceString
+  let body0 = itemBody bodyItem
+      isOrg = takeExtension (toFilePath ident) == ".org"
+      body  = if isOrg then body0 else normalizeLists (preprocessShortcodes body0)
+      opts  = defaultHakyllReaderOptions
+                { readerExtensions = disableExtension Ext_implicit_figures
+                                       (readerExtensions defaultHakyllReaderOptions) }
+      res | isOrg     = runPure $ readOrg opts (T.pack body)
+          | otherwise = runPure $ readMarkdown opts (T.pack body)
+  let imgBase = imageBaseFor (toFilePath ident)
+  case res of
+    Left err  -> fail $ "Pandoc 解析失败 (" ++ toFilePath ident ++ "): " ++ show err
+    Right doc -> makeItem (transformOrg imgBase doc)
+
+-- 图片引用的绝对基础路径：content/posts/x/index.md -> /posts/x/
+imageBaseFor :: FilePath -> String
+imageBaseFor fp =
+  let rest = dropPrefix "content/" fp
+      dir  = takeDirectory rest
+  in "/" ++ dir ++ "/"
+
+--------------------------------------------------------------------------------
+-- Hugo shortcode → 原生 Markdown 预处理（admonition / mermaid / rawhtml）
+--------------------------------------------------------------------------------
+
+preprocessShortcodes :: String -> String
+preprocessShortcodes = unlines . go . lines
+  where
+    go [] = []
+    go (l:ls)
+      | Just (typ, title) <- parseAdmonitionOpen l =
+          let (inner, rest) = splitAtTag "/admonition" ls
+          in admonitionToMd typ title inner ++ go rest
+    go (l:ls)
+      | isOpenTag "mermaid" l =
+          let (inner, rest) = splitAtTag "/mermaid" ls
+          in ("```mermaid" : inner ++ ["```"]) ++ go rest
+    go (l:ls)
+      | isOpenTag "rawhtml" l =
+          let (inner, rest) = splitAtTag "/rawhtml" ls
+          in ("```{=html}" : inner ++ ["```"]) ++ go rest
+    go (l:ls) = l : go ls
+
+containsTag :: String -> String -> Bool
+containsTag tag l = (tag `isInfix` l)
+
+-- 收集到闭合标签为止的内容（不含闭合行），并跳过闭合行本身
+splitAtTag :: String -> [String] -> ([String], [String])
+splitAtTag tag = go []
+  where
+    go acc [] = (reverse acc, [])
+    go acc (x:xs)
+      | containsTag tag x = (reverse acc, xs)   -- 丢弃闭合行
+      | otherwise         = go (x:acc) xs
+
+-- 判断某行是否为 {{< name >}} 开标签
+-- 在「段落行紧跟列表项」处插空行，兼容 Hugo goldmark 的宽松列表
+-- 跳过代码围栏内、YAML frontmatter、标题、表格
+normalizeLists :: String -> String
+normalizeLists input = unlines (reverse (go False False Nothing [] (lines input)))
+  where
+    -- 倒序处理以便用「上一行」= 已处理序列的头
+    go _ _ _ acc [] = acc
+    go inFence inYaml prev acc (l:ls)
+      | isYamlBoundary l && not inFence =
+          go inFence (not inYaml) (Just l) (l:acc) ls
+      | isFence l =
+          go (not inFence) inYaml (Just l) (l:acc) ls
+      | inFence || inYaml =
+          go inFence inYaml (Just l) (l:acc) ls
+      | isListLine l && needsBreak prev =
+          go inFence inYaml (Just l) (l:"" :acc) ls   -- 先放当前行，再放空行
+      | otherwise =
+          go inFence inYaml (Just l) (l:acc) ls
+
+    isYamlBoundary l = trimStr l == "---"
+    isFence l = let t = trimStr l in take 3 t == "```" || take 3 t == "~~~"
+
+    isListLine l = case dropWhile (== ' ') l of
+      ('-':' ':_) -> True
+      ('*':' ':_) -> True
+      ('+':' ':_) -> True
+      xs -> isOrdered xs
+    isOrdered xs =
+      let (digits, rest) = span (\c -> c >= '0' && c <= '9') xs
+      in not (null digits) && case rest of
+           ('.':' ':_) -> True
+           _           -> False
+
+    -- 上一行是否属于「段落文本」（需要在其后插空行）
+    needsBreak Nothing = False
+    needsBreak (Just p) =
+      let t = trimStr p
+      in not (null t)
+         && take 3 t /= "```" && take 3 t /= "~~~"
+         && not (isListLine p)
+         && not ("|" `isInfix` t && "|" `isSuffixOfTrim` t) -- 表格行
+         && not ("#" `isPrefixOfTrim` t)
+         && t /= "---"
+
+    isSuffixOfTrim suf str = suf `isSuffixOfStr` trimStr str
+    isPrefixOfTrim pfx str = pfx `isPrefixOfStr` trimStr str
+    isSuffixOfStr suf str = drop (length str - length suf) str == suf
+    isPrefixOfStr pfx str = take (length pfx) str == pfx
+
+isOpenTag :: String -> String -> Bool
+isOpenTag name l =
+  let t = trimStr l
+  in t == ("{{< " ++ name ++ " >}}")
+     || t == ("{{% " ++ name ++ " %}}")
+     || ((("{{< " ++ name) `isPrefixOf` t) && ((name ++ ">}}") `isInfix` t))
+
+-- 把 admonition 内容转成带 class 的原始 HTML（Pandoc 会原样保留 div 标签）
+admonitionToMd :: String -> String -> [String] -> [String]
+admonitionToMd typ title inner =
+  [ "<div class=\"admonition admonition-" ++ typ ++ "\">"
+  , "<div class=\"admonition-title\"><span>" ++ title ++ "</span></div>"
+  , "<div class=\"admonition-content\">"
+  ] ++ inner ++ [ "</div></div>" ]
+
+-- 解析 {{< admonition type "title" >}} 或 {{< admonition type=.. title=".." >}}
+parseAdmonitionOpen :: String -> Maybe (String, String)
+parseAdmonitionOpen line =
+  let t = trimStr line
+  in if "{{< admonition" `isPrefixOf` t
+       then
+         let argsStr = takeWhile (/= '>')
+                         (drop (length ("{{< admonition" :: String)) t)
+             toks = words argsStr
+             typTok = case toks of
+                        (x:_) | not ("=" `isInfix` x) -> x
+                        _ -> "note"
+             title = let q = extractQuoted t
+                     in if not (null q) then q
+                        else case drop 1 (filter (not . ("=" `isInfix`)) toks) of
+                               (w:_) -> w
+                               []    -> "提示"
+         in Just (map toLower typTok, title)
+       else Nothing
+
+-- 取第一个双引号内字符串
+extractQuoted :: String -> String
+extractQuoted s =
+  case dropWhile (/= '"') s of
+    (_:rest) -> takeWhile (/= '"') rest
+    []       -> ""
+
+trimStr :: String -> String
+trimStr = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
+
+isPrefixOf :: String -> String -> Bool
+isPrefixOf p s = take (length p) s == p
+
+-- Org 自定义块 → admonition / mermaid；图片 → webp + lightbox
+transformOrg :: String -> Pandoc -> Pandoc
+transformOrg base = walk (transformImg base) . walk transformBlock
+
+transformImg :: String -> Inline -> Inline
+transformImg base (Image attr alt (srcT, title))
+  | isLocalRaster src =
+      let cleanSrc = if "./" `isPrefixOf` src then drop 2 src else src
+          webp = base ++ dropExtension cleanSrc ++ ".webp"
+          orig = base ++ cleanSrc
+      in RawInline "html" (T.pack $
+           "<img src=\"" ++ webp ++ "\" "
+           ++ "data-original=\"" ++ orig ++ "\" "
+           ++ "alt=\"" ++ escAttr (T.unpack (stringifyInlines alt)) ++ "\" "
+           ++ "loading=\"lazy\" decoding=\"async\">")
+  | otherwise = Image attr alt (srcT, title)
+  where
+    src = T.unpack srcT
+    escAttr = concatMap (\c -> case c of
+      '"' -> "&quot;"; '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; _ -> [c])
+transformImg _ i = i
+
+isLocalRaster :: String -> Bool
+isLocalRaster src =
+  let remote = ("http://" `isPrefixOf` src) || ("https://" `isPrefixOf` src)
+               || ("//" `isPrefixOf` src) || ("data:" `isPrefixOf` src)
+  in not remote
+       && any (`isInfix` map toLower src) [".png", ".jpg", ".jpeg", ".webp"]
+
+-- ./x.png -> ./x.webp
+toWebpSrc :: String -> String
+toWebpSrc src = dropExtension src ++ ".webp"
+
+transformBlock :: Block -> Block
+transformBlock (Div (ident, classes, kvs) bs) =
+  case (extractAdmonition classes, extractMermaid classes) of
+    (Just (typ, title), _) ->
+      RawBlock "html" (T.pack $ admonitionHtml typ title (blocksToHtml bs))
+    (_, Just _) ->
+      RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ blocksToHtml bs ++ "\n</pre>")
+    _ -> Div (ident, classes, kvs) bs
+transformBlock (CodeBlock (ident, classes, kvs) code)
+  | any (\c -> map toLower (T.unpack c) == "mermaid") classes =
+      RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ T.unpack code ++ "\n</pre>")
+  | otherwise = CodeBlock (ident, classes, kvs) code
+transformBlock b = b
+
+extractAdmonition :: [T.Text] -> Maybe (String, String)
+extractAdmonition cs =
+  case [ lc c | c <- cs, lc c `elem` admonitionTypes ] of
+    (t:_) -> Just (t, titleize t)
+    []    -> Nothing
+  where lc = map toLower . T.unpack
+
+extractMermaid :: [T.Text] -> Maybe String
+extractMermaid cs
+  | any (\c -> map toLower (T.unpack c) == "mermaid") cs = Just "mermaid"
+  | otherwise                                            = Nothing
+
+admonitionTypes :: [String]
+admonitionTypes =
+  [ "note","abstract","info","tip","success","question","warning"
+  , "failure","danger","bug","example","quote","important","caution" ]
+
+titleize :: String -> String
+titleize t = case t of
+  "note" -> "笔记"; "abstract" -> "摘要"; "info" -> "信息"; "tip" -> "提示"
+  "success" -> "成功"; "question" -> "问题"; "warning" -> "警告"
+  "failure" -> "失败"; "danger" -> "危险"; "bug" -> "缺陷"; "example" -> "示例"
+  "quote" -> "引用"; "important" -> "重要"; "caution" -> "注意"
+  _ -> "提示"
+
+admonitionHtml :: String -> String -> String -> String
+admonitionHtml typ title inner = unlines
+  [ "<div class=\"admonition admonition-" ++ typ ++ "\">"
+  , "  <div class=\"admonition-title\"><span>" ++ title ++ "</span></div>"
+  , "  <div class=\"admonition-content\">" ++ inner ++ "</div>"
+  , "</div>" ]
+
+blocksToHtml :: [Block] -> String
+blocksToHtml bs =
+  case runPure $ writeHtml5String defaultHakyllWriterOptions (Pandoc nullMeta bs) of
+    Right t -> T.unpack t
+    Left _  -> ""
+
+renderHtml :: Item Pandoc -> Compiler (Item String)
+renderHtml item =
+  case runPure $ writeHtml5String defaultHakyllWriterOptions (itemBody item) of
+    Left err  -> fail ("HTML 输出失败: " ++ show err)
+    Right txt -> makeItem (T.unpack txt)
+
+itemSetBody :: a -> Item b -> Item a
+itemSetBody = fmap . const
+
+-- 系列导航：同系列文章列表，当前文章高亮
+-- 文章页标签/分类区块
+renderTerms :: String -> String -> [String] -> String
+renderTerms = renderTermsP ""
+
+renderTermsP :: String -> String -> String -> [String] -> String
+renderTermsP prefix dirName label ts
+  | null ts = ""
+  | otherwise =
+      "<div class=\"post-" ++ dirName ++ "\">"
+      ++ "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-"
+      ++ (if dirName == "tags" then "tag" else "folder") ++ "\"/></svg>"
+      ++ "<span class=\"post-terms-label\">" ++ label ++ "</span>"
+      ++ concatMap link ts
+      ++ "</div>"
+  where
+    link t = "<a href=\"/" ++ prefix ++ dirName ++ "/" ++ slug t ++ ".html\">#"
+             ++ escHTML t ++ "</a>"
+
+renderSeriesNav :: String -> String -> [PostInfo] -> String
+renderSeriesNav series curUrl infos =
+  let members = filter (elem series . piSeries) infos
+  in if length members <= 1 then ""
+     else "<details class=\"series-nav\" open><summary><span class=\"series-label\">系列 &mdash; "
+       ++ esc series ++ "</span></summary><ol class=\"series-list\">"
+       ++ concatMap (li curUrl) members ++ "</ol></details>"
+  where
+    li cur p =
+      "<li>" ++ (if piUrl p == cur
+                   then "<span class=\"current\" aria-current=\"page\">" ++ esc (piTitle p) ++ "</span>"
+                   else "<a href=\"/" ++ esc (piUrl p) ++ "\">" ++ esc (piTitle p) ++ "</a>")
+      ++ "</li>"
+    esc = concatMap (\c -> case c of
+      '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
+
+--------------------------------------------------------------------------------
+-- 目录：给 heading 加 id 并生成嵌套 TOC
+--------------------------------------------------------------------------------
+
+-- 收集 heading (level, id, text)，首个出现时赋 id（保留已有 id）
+-- 先把正文标题统一降级，保证正文最浅标题是 h2（页面 h1 留给文章标题）
+addHeadingIds :: Pandoc -> (Pandoc, String)
+addHeadingIds doc =
+  let doc0 = normalizeHeadings doc
+      (doc', heads) = assignIds doc0
+  in (doc', buildToc heads)
+
+-- 正文标题规范化：若最浅标题 < 2，则整体上移，使最浅一级变 h2；否则不动
+normalizeHeadings :: Pandoc -> Pandoc
+normalizeHeadings doc@(Pandoc _ blocks) =
+  case minLevel blocks of
+    Just l | l < 2 -> walk (shiftUp (2 - l)) doc
+    _              -> doc
+  where
+    minLevel = foldr step Nothing
+    step (Header lvl _ _) acc = Just (maybe lvl (min lvl) acc)
+    step _ acc = acc
+    shiftUp delta (Header lvl attr ils) = Header (min 6 (lvl + delta)) attr ils
+    shiftUp _ b = b
+
+assignIds :: Pandoc -> (Pandoc, [(Int, String, String)])
+assignIds (Pandoc m blocks) =
+  let (blocks', heads) = walkBlocks 0 blocks
+  in (Pandoc m blocks', heads)
+  where
+    walkBlocks _ [] = ([], [])
+    walkBlocks cnt (Header lvl (i, cs, kv) ils : rest) =
+      let text = T.unpack (stringifyInlines ils)
+          ident = if T.null i then T.pack (uniqueId cnt (slugify text)) else i
+          (rest', acc') = walkBlocks (cnt + 1) rest
+      in (Header lvl (ident, cs, kv) ils : rest',
+          (lvl, T.unpack ident, text) : acc')
+    walkBlocks cnt (b : rest) =
+      let (rest', acc') = walkBlocks cnt rest
+      in (b : rest', acc')
+
+uniqueId :: Int -> String -> String
+uniqueId cnt base =
+  let b = if null base then "section" else base
+  in if cnt == 0 then b else b ++ "-" ++ show cnt
+
+-- 简化 slug：保留中文与字母数字，其余转空白，空格转 -
+slugify :: String -> String
+slugify s =
+  let ws = words (map (\c -> if isAlphaNumC c || isCJK c then c else ' ') s)
+  in dropTrailingDash (concatMap (++ "-") ws)
+  where
+    dropTrailingDash x = if not (null x) && last x == '-' then init x else x
+
+isAlphaNumC :: Char -> Bool
+isAlphaNumC c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit c
+
+isCJK :: Char -> Bool
+isCJK c = c >= '\x4e00' && c <= '\x9fff'
+
+buildToc :: [(Int, String, String)] -> String
+buildToc heads
+  | null visible = ""
+  | otherwise = "<nav class=\"toc\"><ul>" ++ concatMap item visible ++ "</ul></nav>"
+  where
+    visible = [ h | h@(l, _, _) <- heads, l >= 2 && l <= 3 ]
+    item (l, i, t) =
+      "<li class=\"toc-l" ++ show l ++ "\"><a href=\"#" ++ esc i ++ "\""
+      ++ (if l == 3 then " class=\"toc-sub\"" else "") ++ ">" ++ esc t ++ "</a></li>"
+    esc = concatMap (\c -> case c of
+      '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
+
+--------------------------------------------------------------------------------
+-- Pandoc Meta → Context
+--------------------------------------------------------------------------------
+
+pandocContext :: Item Pandoc -> Compiler (Context String)
+pandocContext item =
+  let meta    = getMeta (itemBody item)
+      title   = metaString "title" meta
+      date    = dateKey (metaString "date" meta)
+      lastmod = dateKey (metaString "lastmod" meta)
+      desc    = metaString "description" meta
+      -- 仅在更新时间晚于发布日期时生成「更新于」片段（空串则不输出）
+      updatedHtml
+        | not (null lastmod) && lastmod /= date =
+            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>更新于 <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
+        | otherwise = ""
+      bodyText = T.unpack (stringifyInlines (allInlines (itemBody item)))
+      wc       = wordCountOf bodyText
+      minutes  = max 1 ((wc + 227) `div` 228)
+      statsHtml =
+        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>约 " ++ show minutes ++ " 分钟</span>"
+        ++ "<span class=\"meta-item\">" ++ show wc ++ " 字</span>"
+  in pure $ baseTemplate
+       <> constField "title" title
+       <> constField "date" date
+       <> constField "lastmod" lastmod
+       <> constField "updatedMeta" updatedHtml
+       <> constField "statsMeta" statsHtml
+       <> constField "description" desc
+
+getMeta :: Pandoc -> Meta
+getMeta (Pandoc m _) = m
+
+metaString :: T.Text -> Meta -> String
+metaString k m = case lookupMeta k m of
+  Just (MetaString s)          -> T.unpack s
+  Just (MetaInlines ils)       -> T.unpack (stringifyInlines ils)
+  Just (MetaBlocks [Para ils]) -> T.unpack (stringifyInlines ils)
+  _                            -> ""
+
+-- 取整个文档的所有 Inline 文本（跳过代码块内容，避免把代码算进字数）
+allInlines :: Pandoc -> [Inline]
+allInlines (Pandoc _ blocks) = concatMap blockInlines blocks
+  where
+    blockInlines (Para ils)      = ils
+    blockInlines (Plain ils)     = ils
+    blockInlines (Header _ _ ils) = ils
+    blockInlines (LineBlock lss)  = concatMap id lss
+    blockInlines (BlockQuote bs)  = concatMap blockInlines bs
+    blockInlines (BulletList xs)  = concatMap (concatMap blockInlines) xs
+    blockInlines (OrderedList _ xs) = concatMap (concatMap blockInlines) xs
+    blockInlines (DefinitionList xs) = concatMap defInlines xs
+    blockInlines (Div _ bs)       = concatMap blockInlines bs
+    blockInlines _                = []
+    defInlines (term, defs) = term ++ concatMap (concatMap blockInlines) defs
+
+-- 字数：CJK 字符逐个计，连续拉丁字母/数字算 1 词
+wordCountOf :: String -> Int
+wordCountOf = go 0 False
+  where
+    go n _ [] = n
+    go n inWord (c:cs)
+      | isCJK c           = go (n + 1) False cs
+      | isAlphaNumASCII c = go n True cs
+      | otherwise         = go (if inWord then n + 1 else n) False cs
+    isAlphaNumASCII c =
+      (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit c
+
+stringifyInlines :: [Inline] -> T.Text
+stringifyInlines = T.concat . map go
+  where go (Str t)       = t
+        go Space         = " "
+        go SoftBreak     = " "
+        go (Emph xs)     = stringifyInlines xs
+        go (Strong xs)   = stringifyInlines xs
+        go (Code _ t)    = t
+        go (Link _ xs _) = stringifyInlines xs
+        go _             = ""
+
+-- 从 "<2024-03-28 Thu>" / "2024-03-28T..." 等日期串提取 YYYY-MM-DD
+dateKey :: String -> String
+dateKey s =
+  let cleaned = map (\c -> if isDigit c || c == '-' then c else ' ') s
+      chunks  = words cleaned
+  in case filter isDateToken chunks of
+       (d:_) -> d
+       []    -> take 10 s
+  where
+    isDateToken t =
+      length t >= 10
+        && all isDigit [ t!!0, t!!1, t!!2, t!!3 ]
+        && t !! 4 == '-'
+        && t !! 7 == '-'
+        && all isDigit [ t!!5, t!!6, t!!8, t!!9 ]
+
+--------------------------------------------------------------------------------
+-- Context
+--------------------------------------------------------------------------------
+
+baseTemplate :: Context String
+baseTemplate = baseTemplateFor False
+
+baseTemplateFor :: Bool -> Context String
+baseTemplateFor en =
+     bodyField "body"
+  <> urlField "url"
+  <> constField "siteBaseUrl" siteBaseUrl
+  <> constField "authorName" authorName
+  <> constField "authorEmail" authorEmail
+  <> constField "authorLink" authorLink
+  <> constField "githubUser" (cfgGithub siteConfig)
+  <> constField "utterancesRepo" (cfgUtterances siteConfig)
+  <> constField "description" ""
+  <> constField "ogImage" (withSlash siteBaseUrl ++ "images/og-default.png")
+  <> langContext en
+
+-- 语言相关字段（覆盖中文默认）：标题、html lang、导航前缀、语言切换目标
+langContext :: Bool -> Context String
+langContext en =
+     constField "siteTitle" (if en then enSiteTitle else siteTitle)
+  <> constField "htmlLang" (if en then "en" else "zh-CN")
+  <> (if en then constField "isEn" "1" else mempty)
+  <> constField "navPrefix" (if en then "/en" else "")
+  <> constField "langSwitchUrl" (if en then "/" else "/en/")
+  <> constField "langSwitchLabel" (if en then "简体中文" else "English")
+
+--------------------------------------------------------------------------------
+-- 路由：content/posts/<slug>/index.{md,org} -> posts/<slug>/index.html
+--------------------------------------------------------------------------------
+
+postRoute :: Routes
+postRoute = customRoute $ \ident ->
+  let fp   = toFilePath ident
+      rest = dropPrefix "content/posts/" fp
+      dir  = takeDirectory rest
+      fname = takeFileName rest
+      en   = ".en." `isInfix` fname
+      base = if en then "index" else takeBaseName fname
+      prefix = if en then "en/posts/" else "posts/"
+  in prefix ++ dir ++ "/" ++ base ++ ".html"
+
+isInfix :: String -> String -> Bool
+isInfix needle hay =
+  any (isPrefixOf needle) (tails hay)
+  where
+    tails [] = [[]]
+    tails s@(_:xs) = s : tails xs
+    isPrefixOf p s = take (length p) s == p
+
+dropPrefix :: String -> String -> String
+dropPrefix p s
+  | take (length p) s == p = drop (length p) s
+  | otherwise              = s
+
+-- 独立页面：content/<path> -> <path>.html（去掉 content/ 前缀与源扩展名）
+pageRoute :: Routes
+pageRoute = customRoute $ \ident ->
+  let rest = dropPrefix "content/" (toFilePath ident)
+      fname = takeFileName rest
+      dir   = takeDirectory rest
+      en    = ".en." `isInfix` fname
+      base  = takeBaseName fname
+      -- 英文页放到 en/ 下：about/index.en.md -> en/about/index.html
+      outDir = if en then (if dir == "." then "en" else "en/" ++ dir) else dir
+      -- base 可能是 index.en（因为 takeBaseName 取首个点前的部分），重新算
+      outBase = if en then takeUntilDot fname else base
+  in (if outDir == "." then "" else outDir ++ "/") ++ outBase ++ ".html"
+  where takeUntilDot = takeWhile (/= '.')
+
+-- 文章图片：content/posts/<dir>/<file> -> posts/<dir>/<file>
+postImageRoute :: Routes
+postImageRoute = customRoute $ \ident ->
+  dropPrefix "content/" (toFilePath ident)
+
+-- webp 变体目标：同目录，扩展名改 .webp
+webpDest :: FilePath -> String
+webpDest fp =
+  dropExtension (dropPrefix "content/" fp) ++ ".webp"
+
+-- 用 ImageMagick 生成 webp 展示图字节（>1400 缩到 1400，q82）
+-- 兼容 ImageMagick 7（magick）与 6（convert）
+makeWebpBytes :: FilePath -> IO ByteString.ByteString
+makeWebpBytes src = do
+  let tmp = "/tmp/hakyll-webp-" ++ show (abs (hash src :: Int)) ++ ".webp"
+      args = [ src, "-resize", "1400x>", "-quality", "82", tmp ]
+  r <- tryMagick "magick" args
+  ok <- case r of
+    Right _ -> pure True
+    Left _  -> do
+      r2 <- tryMagick "convert" args
+      case r2 of
+        Right _ -> pure True
+        Left e  -> do
+          hPutStrLn stderr ("[warn] ImageMagick 失败，回退原图: " ++ src ++ " (" ++ e ++ ")")
+          pure False
+  if ok
+    then do bs <- ByteString.readFile tmp
+            ByteString.length bs `seq` pure bs
+    -- 回退：直接用原图字节（保留原扩展名内容，浏览器多能识别）
+    else ByteString.readFile src
+  where
+    tryMagick bin a = do
+      r <- try (readProcessWithExitCode bin a "") :: IO (Either IOException (ExitCode, String, String))
+      pure $ case r of
+        Left ex            -> Left (show ex)
+        Right (ExitSuccess, _, _) -> Right ()
+        Right (_, _, err)  -> Left (if err == "" then bin ++ " 失败" else err)
+
+--------------------------------------------------------------------------------
+-- Hakyll 配置
+--------------------------------------------------------------------------------
+
+config :: Configuration
+config = defaultConfiguration
+  { destinationDirectory = "public"
+  , previewHost          = "127.0.0.1"
+  , previewPort          = 1313
+  }

@@ -1,0 +1,87 @@
+<div class="post-layout$if(hasToc)$ with-rail$endif$">
+  <article class="article">
+    <header class="article-header">
+      <h1 class="article-title">$title$</h1>
+      $if(subtitle)$<p class="article-subtitle">$subtitle$</p>$endif$
+      <div class="post-meta">
+        <div class="post-meta-line">
+          <a class="meta-author" href="$authorLink$" target="_blank" rel="noopener noreferrer">
+            <img class="meta-author-avatar" src="/images/avatar.jpg" alt="$authorName$" width="28" height="28" loading="lazy" decoding="async">
+            <span class="meta-author-name">$authorName$</span>
+          </a>
+        </div>
+        <div class="post-meta-line post-meta-secondary">
+          $if(date)$<span class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>发布于 <time datetime="$date$">$date$</time></span>$endif$
+          $updatedMeta$
+          $if(date)$$statsMeta$$endif$
+        </div>
+      </div>
+    </header>
+    $if(seriesNav)$
+    <div class="series-nav-wrap">$seriesNav$</div>
+    $endif$
+    $if(hasToc)$
+    <details class="toc-inline">
+      <summary>目录</summary>
+      <div class="toc-content">$toc$</div>
+    </details>
+    $endif$
+    <div class="article-body" id="article-body">
+      $body$
+    </div>
+
+    <footer class="article-footer">
+      $if(postCategories)$<div class="post-categories">$postCategories$</div>$endif$
+      $if(postTags)$<div class="post-tags">$postTags$</div>$endif$
+    </footer>
+
+    <section class="comments" id="comments">
+      <h2 class="comments-title">评论</h2>
+      <div id="utterances-container"></div>
+      <noscript><p>请启用 JavaScript 以查看由 <a href="https://utteranc.es/">Utterances</a> 驱动的评论。</p></noscript>
+      <script>
+        (function () {
+          var repo = "$utterancesRepo$";
+          var section = document.getElementById("comments");
+          var started = false;
+          function load() {
+            var container = document.getElementById("utterances-container");
+            if (!container || !repo) return;
+            started = true;
+            container.innerHTML = "";
+            var script = document.createElement("script");
+            script.src = "https://utteranc.es/client.js";
+            script.async = true;
+            script.crossOrigin = "anonymous";
+            script.setAttribute("repo", repo);
+            script.setAttribute("issue-term", "pathname");
+            script.setAttribute("label", "");
+            script.setAttribute("theme", document.documentElement.getAttribute("data-theme") === "dark" ? "github-dark" : "github-light");
+            container.appendChild(script);
+          }
+          window.__emptycupLoadComments = function () { if (started) load(); };
+          function schedule() {
+            if ("IntersectionObserver" in window && section) {
+              var observer = new IntersectionObserver(function (entries) {
+                if (entries.some(function (e) { return e.isIntersecting; })) {
+                  observer.disconnect(); load();
+                }
+              }, { rootMargin: "600px 0px" });
+              observer.observe(section);
+            } else { load(); }
+          }
+          if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", schedule);
+          else schedule();
+        })();
+      </script>
+    </section>
+  </article>
+  $if(hasToc)$
+  <aside class="post-rail">
+    <div class="toc-rail">
+      <h2 class="toc-title">目录</h2>
+      <div class="toc-content">$toc$</div>
+    </div>
+  </aside>
+  $endif$
+</div>
