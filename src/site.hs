@@ -152,6 +152,7 @@ data PostInfo = PostInfo
   , piTags       :: [String]
   , piCategories :: [String]
   , piSeries     :: [String]
+  , piPin        :: Bool
   }
 
 --------------------------------------------------------------------------------
@@ -272,7 +273,7 @@ rules allTags allCats allSeries enTags enCats enSeries postCount imagePaths = do
           prefix = if isEn then "en/" else ""
       ctx0 <- pandocContext pandocItem
       let ctx = ctx0 <> baseTemplateFor isEn
-      metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms :: String)
+      metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms (metaPin (itemBody pandocItem)) :: String)
       saveSnapshot "meta" metaItem
       -- 系列导航（同语言）
       allInfos <- loadPostInfosFor isEn
@@ -346,12 +347,22 @@ loadPostInfosFor :: Bool -> Compiler [PostInfo]
 loadPostInfosFor en = do
   items <- loadAllSnapshots postSourcePattern "meta"
   infos <- forM items $ \item -> do
-    let (title, dateS, desc, tags, cats, seri) = decodeMeta (itemBody item)
+    let (title, dateS, desc, tags, cats, seri, pin) = decodeMeta (itemBody item)
     murl <- getRoute (itemIdentifier item)
     let url = maybe "/" id murl
-    return $ PostInfo url title (dateKey dateS) dateS desc tags cats seri
+    return $ PostInfo url title (dateKey dateS) dateS desc tags cats seri pin
   let picked = filter (\p -> isInfix "en/posts/" (piUrl p) == en) infos
   return $ sortBy (comparing (Down . piDate)) picked
+
+-- 首页排序：置顶文章在前（组内仍按日期倒序），其余按日期倒序
+sortForHome :: [PostInfo] -> [PostInfo]
+sortForHome infos =
+  let (pinned, rest) = partition piPin infos
+  in pinned ++ rest
+
+-- 简易 partition
+partition :: (a -> Bool) -> [a] -> ([a], [a])
+partition p = foldr (\x (yes, no) -> if p x then (x:yes, no) else (yes, x:no)) ([], [])
 
 loadPostInfos :: Compiler [PostInfo]
 loadPostInfos = loadPostInfosFor False
@@ -359,10 +370,10 @@ loadPostInfos = loadPostInfosFor False
 -- Meta <-> String 编解码（tab 分隔，字段内去除换行）
 encodeMeta :: Pandoc -> String
 encodeMeta doc =
-  encodeMetaWithTerms doc ([], [], [])
+  encodeMetaWithTerms doc ([], [], []) (metaPin doc)
 
-encodeMetaWithTerms :: Pandoc -> ([String], [String], [String]) -> String
-encodeMetaWithTerms doc (tags, cats, seri) =
+encodeMetaWithTerms :: Pandoc -> ([String], [String], [String]) -> Bool -> String
+encodeMetaWithTerms doc (tags, cats, seri) pin =
   let m = getMeta doc
   in intercalate "\t"
        [ sanitize (metaString "title" m)
@@ -370,9 +381,17 @@ encodeMetaWithTerms doc (tags, cats, seri) =
        , sanitize (metaString "description" m)
        , sanitize (intercalate "," tags)
        , sanitize (intercalate "," cats)
-       , sanitize (intercalate "," seri) ]
+       , sanitize (intercalate "," seri)
+       , if pin then "1" else "0" ]
   where
     sanitize = map (\c -> if c == '\t' || c == '\n' then ' ' else c)
+
+-- 从 Pandoc Meta 读取 pin 标志（支持 pin: true / pin: 1 / pin: yes）
+metaPin :: Pandoc -> Bool
+metaPin doc =
+  let m = getMeta doc
+      v = map toLower (trimStr (metaString "pin" m))
+  in v `elem` ["true", "1", "yes", "on"]
 
 -- 解析文章头部术语，兼容 Org 关键字与 Hugo YAML frontmatter
 parseOrgTerms :: String -> ([String], [String], [String])
@@ -419,11 +438,12 @@ wordsBy p = filter (not . null) . splitWs
       | p c       = "" : splitWs cs
       | otherwise = let (w:ws) = splitWs cs in (c:w) : ws
 
-decodeMeta :: String -> (String, String, String, [String], [String], [String])
+decodeMeta :: String -> (String, String, String, [String], [String], [String], Bool)
 decodeMeta s =
   case splitOn '\t' s of
-    (a:b:c:d:e:f:_) -> (a, b, c, splitList d, splitList e, splitList f)
-    _               -> ("", "", "", ([] :: [String]), [], [])
+    (a:b:c:d:e:f:g:_) -> (a, b, c, splitList d, splitList e, splitList f, g == "1")
+    (a:b:c:d:e:f:_)   -> (a, b, c, splitList d, splitList e, splitList f, False)
+    _                 -> ("", "", "", ([] :: [String]), [], [], False)
   where splitList = filter (not . null) . splitOn ','
 
 -- 从 Pandoc Meta 读取列表字段（兼容 MetaList / MetaInlines）
@@ -492,6 +512,7 @@ renderPostListP prefix tpl infos = do
            <> constField "date" (piDate p)
            <> constField "description" (piDesc p)
            <> constField "categories" catsHtml
+           <> (if piPin p then constField "pin" "1" else mempty)
     item <- applyTemplate tpl ctx =<< makeItem ("" :: String)
     return (itemBody item)
   return (concat rendered)
@@ -574,7 +595,7 @@ renderArchiveP _prefix infos = concatMap renderYear (groupByYear infos)
     groupByYear = foldr step []
     step p [] = [(take 4 (piDate p), [p])]
     step p acc@((y, ps):rest)
-      | take 4 (piDate p) == y = (y, ps ++ [p]) : rest
+      | take 4 (piDate p) == y = (y, p : ps) : rest
       | otherwise             = (take 4 (piDate p), [p]) : acc
 
 -- slug：把任意标题转成 URL 片段（保留中文，空格转 -）
@@ -596,7 +617,7 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
   create [fromFilePath (prefix ++ "index.html")] $ do
     route idRoute
     compile $ do
-      infos <- loadPostInfosFor en
+      infos <- sortForHome <$> loadPostInfosFor en
       itemTpl <- loadBody "templates/post-item.html"
       list <- renderPostListP prefix itemTpl (take postsPerPage infos)
       let pager = renderPager prefix 1 (numPages (length infos))
@@ -614,7 +635,7 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
   forM_ [2 .. numPages postCount] $ \n -> create [fromFilePath (prefix ++ "page/" ++ show n ++ "/index.html")] $ do
     route idRoute
     compile $ do
-      infos <- loadPostInfosFor en
+      infos <- sortForHome <$> loadPostInfosFor en
       let total = numPages (length infos)
       if n > total
         then makeItem "" >>= loadAndApplyTemplate "templates/default.html"
@@ -1191,6 +1212,7 @@ metaString k m = case lookupMeta k m of
   Just (MetaString s)          -> T.unpack s
   Just (MetaInlines ils)       -> T.unpack (stringifyInlines ils)
   Just (MetaBlocks [Para ils]) -> T.unpack (stringifyInlines ils)
+  Just (MetaBool b)            -> if b then "true" else "false"
   _                            -> ""
 
 -- 取整个文档的所有 Inline 文本（跳过代码块内容，避免把代码算进字数）
