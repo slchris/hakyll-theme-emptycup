@@ -8,7 +8,7 @@ import           System.IO.Unsafe             (unsafePerformIO)
 import           System.Environment           (lookupEnv)
 import qualified Data.Yaml                    as Yaml
 import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
-import           Data.Char                    (isDigit, toLower)
+import           Data.Char                    (isDigit, isSpace, toLower)
 import           Data.List                    (intercalate, nub, sortBy)
 import           Data.Maybe                   (fromMaybe, mapMaybe)
 import           Data.Ord                     (comparing, Down (..))
@@ -58,6 +58,7 @@ data SiteConfig = SiteConfig
   , cfgDesc         :: String
   , cfgEnDesc       :: String
   , cfgUtterances   :: String
+  , cfgIncludeDrafts :: Bool
   } deriving (Show)
 
 -- 一次性加载（全局只读）
@@ -92,6 +93,7 @@ defaultConfig = SiteConfig
   , cfgDesc         = ""
   , cfgEnDesc       = ""
   , cfgUtterances   = ""
+  , cfgIncludeDrafts = False
   }
 
 -- 兼容原有常量名（内部各处使用）
@@ -119,6 +121,9 @@ githubUser = cfgGithub siteConfig
 postsPerPage :: Int
 postsPerPage = cfgPostsPerPage siteConfig
 
+includeDrafts :: Bool
+includeDrafts = cfgIncludeDrafts siteConfig
+
 -- 从 config.yaml 解析（缺失字段用默认值）
 instance FromJSON SiteConfig where
   parseJSON = withObject "SiteConfig" $ \o -> do
@@ -133,11 +138,13 @@ instance FromJSON SiteConfig where
     de <- o .:? "description" .!= ("" :: String)
     ede <- o .:? "enDescription" .!= de
     ut <- o .:? "utterancesRepo" .!= ("" :: String)
+    idr <- o .:? "includeDrafts" .!= False
     pure SiteConfig
       { cfgTitle = t, cfgEnTitle = et, cfgBaseUrl = bu
       , cfgAuthorName = an, cfgAuthorEmail = ae, cfgAuthorLink = al
       , cfgGithub = gh, cfgPostsPerPage = d
-      , cfgDesc = de, cfgEnDesc = ede, cfgUtterances = ut }
+      , cfgDesc = de, cfgEnDesc = ede, cfgUtterances = ut
+      , cfgIncludeDrafts = idr }
 
 --------------------------------------------------------------------------------
 -- 文章摘要（脱离 Hakyll 的 YAML 元数据，直接从 Pandoc Meta 生成）
@@ -161,20 +168,25 @@ data PostInfo = PostInfo
 
 main :: IO ()
 main = do
-  tagList   <- collectTermsFor "tags" False
-  catList   <- collectTermsFor "categories" False
-  serList   <- collectTermsFor "series" False
-  etagList  <- collectTermsFor "tags" True
-  ecatList  <- collectTermsFor "categories" True
-  eserList  <- collectTermsFor "series" True
-  count     <- countPosts
-  imgs      <- collectImages
+  allPostFs <- postFiles "content/posts"
+  postFs    <- postFilesToBuild allPostFs
+  tagList   <- collectTermsFor postFs "tags" False
+  catList   <- collectTermsFor postFs "categories" False
+  serList   <- collectTermsFor postFs "series" False
+  etagList  <- collectTermsFor postFs "tags" True
+  ecatList  <- collectTermsFor postFs "categories" True
+  eserList  <- collectTermsFor postFs "series" True
+  let publishedDirs = nub (map takeDirectory postFs)
+      allDirs       = nub (map takeDirectory allPostFs)
+      draftDirs     = [ d | d <- allDirs, d /= "content/posts"
+                          , d `notElem` publishedDirs ]
+  imgs <- collectImages draftDirs
   hakyllWith config $
-    rules tagList catList serList etagList ecatList eserList count imgs
+    rules postFs tagList catList serList etagList ecatList eserList imgs
 
--- 递归收集 content/ 下所有位图（png/jpg/jpeg/webp）
-collectImages :: IO [FilePath]
-collectImages = go "content"
+-- 递归收集 content/ 下所有位图（png/jpg/jpeg/webp）；草稿目录的图不收集
+collectImages :: [FilePath] -> IO [FilePath]
+collectImages drafts = go "content"
   where
     rasters = [".png",".jpg",".jpeg",".PNG",".JPG",".JPEG",".webp"]
     go dir = do
@@ -185,35 +197,21 @@ collectImages = go "content"
           let p = dir </> e
           isDir <- doesDirectoryExist p
           if isDir then go p
-            else return (if takeExtension p `elem` rasters then [p] else [])
+            else return (if takeExtension p `elem` rasters
+                            && not (underDraftDir drafts p)
+                           then [p] else [])
 
-postDirs :: FilePath -> IO [FilePath]
-postDirs dir = do
-  exists <- doesDirectoryExist dir
-  if not exists then return [] else do
-    entries <- listDirectory dir
-    fmap concat $ forM entries $ \e -> do
-      let p = dir </> e
-      isDir <- doesDirectoryExist p
-      return (if isDir then [p] else [])
+underDraftDir :: [FilePath] -> FilePath -> Bool
+underDraftDir drafts p = any (\d -> (d ++ "/") `isPrefixOf` p) drafts
 
--- 统计文章数以规划分页（排除英文版）
-countPosts :: IO Int
-countPosts = length . filter (not . isInfix ".en.") <$> postFiles "content/posts"
-
--- 扫描 content/posts 下所有 .org/.md，读取某类 term（tags/categories/series）
-collectTerms :: String -> IO [String]
-collectTerms field = collectTermsFor field False
-
--- en=True 只取英文文章的术语
-collectTermsFor :: String -> Bool -> IO [String]
-collectTermsFor field en = do
-  files <- postFiles "content/posts"
+-- en=True 只取英文文章的术语；传进来的文件已按 includeDrafts 过滤
+collectTermsFor :: [FilePath] -> String -> Bool -> IO [String]
+collectTermsFor files field en = do
   termLists <- forM files $ \fp -> do
-    let isEn = ".en." `isInfix` takeFileName fp || ".en.md" `isInfix` fp
+    let isEn = ".en." `isInfix` takeFileName fp
     if isEn /= en then return [] else do
-      raw <- TIO.readFile fp
-      let (t, c, s) = parseOrgTerms (T.unpack raw)
+      raw <- T.unpack <$> TIO.readFile fp
+      let (t, c, s) = parseOrgTerms raw
       return $ case field of
         "tags"       -> t
         "categories" -> c
@@ -236,8 +234,19 @@ postFiles dir = do
                  , takeExtension f `elem` [".org", ".md"] ]
         else return (if takeExtension p `elem` [".org", ".md"] then [p] else [])
 
-rules :: [String] -> [String] -> [String] -> [String] -> [String] -> [String] -> Int -> [FilePath] -> Rules ()
-rules allTags allCats allSeries enTags enCats enSeries postCount imagePaths = do
+-- 本次构建纳入的文章：includeDrafts=False 时排除 draft: true
+postFilesToBuild :: [FilePath] -> IO [FilePath]
+postFilesToBuild files
+  | includeDrafts = return files
+  | otherwise = do
+      flags <- mapM isDraftFile files
+      return [ fp | (fp, draft) <- zip files flags, not draft ]
+
+rules :: [FilePath] -> [String] -> [String] -> [String] -> [String] -> [String] -> [String] -> [FilePath] -> Rules ()
+rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
+  let isEnFp  = isInfix ".en." . takeFileName
+      zhCount = length (filter (not . isEnFp) postFs)
+      enCount = length (filter isEnFp postFs)
   -- 静态资源
   match "css/**"                $ route idRoute >> compile copyFileCompiler
   match "js/**"                 $ route idRoute >> compile copyFileCompiler
@@ -257,50 +266,50 @@ rules allTags allCats allSeries enTags enCats enSeries postCount imagePaths = do
   -- 模板
   match "templates/*" $ compile templateBodyCompiler
 
-  -- 文章：md 与 org 都支持
-  match ("content/posts/**.org" .||. "content/posts/**.md") $ do
-    route postRoute
-    compile $ do
-      rawText <- getResourceString
-      pandocItem <- readPandocAny
-      let raw = itemBody rawText
-          terms = parseOrgTerms raw
-          (withIds, tocHtml) = addHeadingIds (itemBody pandocItem)
-          pandocWithToc = fmap (const withIds) pandocItem
-      ident <- getUnderlying
-      let fpName = takeFileName (toFilePath ident)
-          isEn = ".en." `isInfix` fpName
-          prefix = if isEn then "en/" else ""
-      ctx0 <- pandocContext pandocItem
-      let ctx = ctx0 <> baseTemplateFor isEn
-      metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms (metaPin (itemBody pandocItem)) :: String)
-      saveSnapshot "meta" metaItem
-      -- 系列导航（同语言）
-      allInfos <- loadPostInfosFor isEn
-      mUrl <- getRoute ident
-      let (curTags, curCats, curSeries) = terms
-          curUrl = maybe "/" id mUrl
-          seriesNav = if null curSeries then ""
-                      else renderSeriesNav (head curSeries) curUrl allInfos
-          ogImage = ogImageFor curUrl raw
-          tagsHtml = renderTermsP prefix "tags" "" curTags
-          catsHtml = renderTermsP prefix "categories" "" curCats
-      ( renderHtml pandocWithToc
-          >>= saveSnapshot "content"
-          >>= loadAndApplyTemplate "templates/post.html"
-                ( ctx <> constField "toc" tocHtml
-                     <> constField "hasToc" (if null tocHtml then "" else "1")
-                     <> constField "seriesNav" seriesNav
-                     <> constField "postTags" tagsHtml
-                     <> constField "postCategories" catsHtml )
-          >>= loadAndApplyTemplate "templates/default.html"
-                (constField "ogImage" ogImage <> ctx <> constField "isPost" "1") )
+  -- 文章：md 与 org 都支持；includeDrafts=False 时跳过 draft: true
+  let postRules = do
+        route postRoute
+        compile $ do
+          rawText <- getResourceString
+          pandocItem <- readPandocAny
+          let raw = itemBody rawText
+              terms = parseOrgTerms raw
+              (withIds, tocHtml) = addHeadingIds (itemBody pandocItem)
+              pandocWithToc = fmap (const withIds) pandocItem
+          ident <- getUnderlying
+          let fpName = takeFileName (toFilePath ident)
+              isEn = ".en." `isInfix` fpName
+              prefix = if isEn then "en/" else ""
+          ctx0 <- pandocContext pandocItem
+          let ctx = ctx0 <> baseTemplateFor isEn
+          metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms (metaPin (itemBody pandocItem)) :: String)
+          saveSnapshot "meta" metaItem
+          -- 系列导航（同语言）
+          allInfos <- loadPostInfosFor isEn
+          mUrl <- getRoute ident
+          let (curTags, curCats, curSeries) = terms
+              curUrl = maybe "/" id mUrl
+              seriesNav = if null curSeries then ""
+                          else renderSeriesNav (head curSeries) curUrl allInfos
+              ogImage = ogImageFor curUrl raw
+              tagsHtml = renderTermsP prefix "tags" "" curTags
+              catsHtml = renderTermsP prefix "categories" "" curCats
+          ( renderHtml pandocWithToc
+              >>= saveSnapshot "content"
+              >>= loadAndApplyTemplate "templates/post.html"
+                    ( ctx <> constField "toc" tocHtml
+                         <> constField "hasToc" (if null tocHtml then "" else "1")
+                         <> constField "seriesNav" seriesNav
+                         <> constField "postTags" tagsHtml
+                         <> constField "postCategories" catsHtml )
+              >>= loadAndApplyTemplate "templates/default.html"
+                    (constField "ogImage" ogImage <> ctx <> constField "isPost" "1") )
+  if includeDrafts
+    then match postSourcePattern postRules
+    else match (fromList (map fromFilePath postFs)) postRules
 
-  -- 文章内位图：复制原图（供 lightbox 的原图链接）
-  match ("content/**.png" .||. "content/**.jpg"
-     .||. "content/**.jpeg" .||. "content/**.PNG"
-     .||. "content/**.JPG" .||. "content/**.JPEG"
-     .||. "content/**.webp") $ do
+  -- 文章内位图：复制原图（供 lightbox 的原图链接）；草稿目录的图不复制
+  match (fromList (map fromFilePath imagePaths)) $ do
     route postImageRoute
     compile copyFileCompiler
 
@@ -328,11 +337,11 @@ rules allTags allCats allSeries enTags enCats enSeries postCount imagePaths = do
 
   -- 中文站页面
   languageSite "" False "所有文章" "标签" "分类" "系列"
-    allTags allCats allSeries postCount
+    allTags allCats allSeries zhCount
 
   -- 英文站页面（/en/）
   languageSite "en/" True "All Posts" "Tags" "Categories" "Series"
-    enTags enCats enSeries postCount
+    enTags enCats enSeries enCount
 
 --------------------------------------------------------------------------------
 -- 文章列表装配
@@ -388,10 +397,7 @@ encodeMetaWithTerms doc (tags, cats, seri) pin =
 
 -- 从 Pandoc Meta 读取 pin 标志（支持 pin: true / pin: 1 / pin: yes）
 metaPin :: Pandoc -> Bool
-metaPin doc =
-  let m = getMeta doc
-      v = map toLower (trimStr (metaString "pin" m))
-  in v `elem` ["true", "1", "yes", "on"]
+metaPin doc = truthyValue (metaString "pin" (getMeta doc))
 
 -- 解析文章头部术语，兼容 Org 关键字与 Hugo YAML frontmatter
 parseOrgTerms :: String -> ([String], [String], [String])
@@ -418,16 +424,73 @@ parseOrgTerms raw =
         []     -> []
 
     parseYamlList v =
-      let v' = dropWhile (`elem` ("[]" :: String)) (trim v)
+      let v' = dropWhile (`elem` ("[]" :: String)) (trimStr v)
           v'' = reverse (dropWhile (`elem` ("[]" :: String)) (reverse v'))
-      in filter (not . null) . map (trim . dropAroundQuotes) $ splitOn ',' v''
+      in filter (not . null) . map (trimStr . dropQuotes) $ splitOn ',' v''
 
-    trim = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
-    dropAroundQuotes s =
-      let t = trim s
-      in if length t >= 2 && head t == '"' && last t == '"' then init (tail t) else t
+--------------------------------------------------------------------------------
+-- 草稿标记（frontmatter 的 draft 字段）
+--------------------------------------------------------------------------------
 
-    isPrefixOf p s = take (length p) s == p
+-- 真值约定：true / 1 / yes / on（pin 与 draft 共用）
+truthyValue :: String -> Bool
+truthyValue v =
+  map toLower (dropQuotes (trimStr v)) `elem` ["true", "1", "yes", "on"]
+
+dropQuotes :: String -> String
+dropQuotes s =
+  let t = trimStr s
+  in if length t >= 2 && head t `elem` ['"', '\''] && last t == head t
+       then init (tail t)
+       else t
+
+-- 直接从原始文本判断是否草稿（构建前的文件扫描用）
+-- Markdown 看 YAML frontmatter；Org 只看文件头部的 #+DRAFT: 行
+isDraftRaw :: Bool -> String -> Bool
+isDraftRaw isOrg raw = any truthyValue (yamlValues ++ orgValues)
+  where
+    lns = map stripCR (lines (stripBOM raw))
+
+    -- 兼容 BOM / CRLF / 前导空行
+    stripBOM ('\xFEFF':rest) = rest
+    stripBOM s               = s
+    stripCR l = reverse (dropWhile (== '\r') (reverse l))
+
+    -- YAML frontmatter：第一个非空行是 ---，读到下一个 --- 为止
+    afterOpen = dropWhile (null . trimStr) lns
+    yamlLines = case afterOpen of
+      (l:_) | trimStr l == "---" -> takeWhile ((/= "---") . trimStr) (drop 1 afterOpen)
+      _                          -> []
+    yamlValues =
+      [ firstToken (drop (length key) (trimStr ln))
+      | ln <- yamlLines
+      , isTopLevel ln
+      , let key = "draft:"
+      , key `isPrefixOf` trimStr ln ]
+    -- 顶层字段不带缩进，排除嵌套的 draft:
+    isTopLevel ln = case ln of
+      (c:_) -> c /= ' ' && c /= '\t'
+      []    -> False
+
+    -- Org 元数据只在文件头部连续出现，正文代码块里的 #+DRAFT: 不算
+    orgValues
+      | not isOrg = []
+      | otherwise =
+          [ firstToken (drop (length pfx) (trimStr ln))
+          | ln <- takeWhile isOrgHeader lns
+          , let low = map toLower (trimStr ln)
+          , pfx <- ["#+draft:"]
+          , pfx `isPrefixOf` low ]
+    isOrgHeader l =
+      let t = trimStr l
+      in null t || "#+" `isPrefixOf` t || "#" `isPrefixOf` t
+
+    -- 去掉值前的空白与行尾注释（YAML 的 # 注释必须与值之间有空白）
+    firstToken = takeWhile (not . isSpace) . dropWhile isSpace
+
+isDraftFile :: FilePath -> IO Bool
+isDraftFile fp =
+  isDraftRaw (takeExtension fp == ".org") . T.unpack <$> TIO.readFile fp
 
 -- 按分隔符切分（保留非空段）
 wordsBy :: (Char -> Bool) -> String -> [String]

@@ -57,6 +57,7 @@ authorLink: https://github.com/you
 github: you               # GitHub username (footer/sidebar link)
 
 postsPerPage: 10
+includeDrafts: false      # true = also build draft: true posts (local preview)
 
 description: ...          # default description
 enDescription: ...        # English description
@@ -91,6 +92,15 @@ categories: ["Blog"]
 series: ["Getting Started"]          # optional
 ---
 ```
+
+### Drafts
+
+Mark unfinished posts with `draft: true` in the front matter (or `#+DRAFT: true` in Org).
+Drafts are excluded from pages, lists, taxonomy pages, RSS and pagination. Set
+`includeDrafts: true` in `config.yaml` to build them locally.
+
+The post list is scanned when the build starts, so restart `site watch` after adding
+a post or changing its draft flag; run `site clean` if stale output remains.
 
 ### Org mode source
 

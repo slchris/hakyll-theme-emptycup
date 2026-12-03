@@ -9,6 +9,9 @@ github: you
 
 postsPerPage: 10
 
+# Include posts marked `draft: true` in the build (for local preview)
+includeDrafts: false
+
 description: A demo site for the EmptyCup Hakyll theme.
 enDescription: A demo site for the EmptyCup Hakyll theme.
 
