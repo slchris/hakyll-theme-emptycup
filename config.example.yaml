@@ -17,3 +17,10 @@ enDescription: A demo site for the EmptyCup Hakyll theme.
 
 # Utterances comments repo (leave empty to disable)
 utterancesRepo: ""
+
+# Google Analytics measurement ID (leave empty to disable analytics)
+googleAnalyticsId: ""
+
+# Google Search Console verification token for the HTML-tag method only
+# (leave empty when using a Domain property verified via DNS TXT)
+googleSiteVerification: ""

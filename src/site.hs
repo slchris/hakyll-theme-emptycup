@@ -10,6 +10,7 @@ import qualified Data.Yaml                    as Yaml
 import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
 import           Data.Char                    (isDigit, isSpace, toLower)
 import           Data.List                    (intercalate, nub, sortBy)
+import qualified Data.Set                     as Set
 import           Data.Maybe                   (fromMaybe, mapMaybe)
 import           Data.Ord                     (comparing, Down (..))
 import           Data.Time.Clock              (UTCTime)
@@ -59,6 +60,8 @@ data SiteConfig = SiteConfig
   , cfgEnDesc       :: String
   , cfgUtterances   :: String
   , cfgIncludeDrafts :: Bool
+  , cfgGoogleVerification :: String
+  , cfgGoogleAnalytics    :: String
   } deriving (Show)
 
 -- 一次性加载（全局只读）
@@ -94,6 +97,8 @@ defaultConfig = SiteConfig
   , cfgEnDesc       = ""
   , cfgUtterances   = ""
   , cfgIncludeDrafts = False
+  , cfgGoogleVerification = ""
+  , cfgGoogleAnalytics    = ""
   }
 
 -- 兼容原有常量名（内部各处使用）
@@ -118,6 +123,12 @@ authorLink = cfgAuthorLink siteConfig
 githubUser :: String
 githubUser = cfgGithub siteConfig
 
+googleVerification :: String
+googleVerification = cfgGoogleVerification siteConfig
+
+googleAnalyticsId :: String
+googleAnalyticsId = cfgGoogleAnalytics siteConfig
+
 postsPerPage :: Int
 postsPerPage = cfgPostsPerPage siteConfig
 
@@ -139,12 +150,15 @@ instance FromJSON SiteConfig where
     ede <- o .:? "enDescription" .!= de
     ut <- o .:? "utterancesRepo" .!= ("" :: String)
     idr <- o .:? "includeDrafts" .!= False
+    gv <- o .:? "googleSiteVerification" .!= ("" :: String)
+    ga <- o .:? "googleAnalyticsId" .!= ("" :: String)
     pure SiteConfig
       { cfgTitle = t, cfgEnTitle = et, cfgBaseUrl = bu
       , cfgAuthorName = an, cfgAuthorEmail = ae, cfgAuthorLink = al
       , cfgGithub = gh, cfgPostsPerPage = d
       , cfgDesc = de, cfgEnDesc = ede, cfgUtterances = ut
-      , cfgIncludeDrafts = idr }
+      , cfgIncludeDrafts = idr
+      , cfgGoogleVerification = gv, cfgGoogleAnalytics = ga }
 
 --------------------------------------------------------------------------------
 -- 文章摘要（脱离 Hakyll 的 YAML 元数据，直接从 Pandoc Meta 生成）
@@ -181,8 +195,17 @@ main = do
       draftDirs     = [ d | d <- allDirs, d /= "content/posts"
                           , d `notElem` publishedDirs ]
   imgs <- collectImages draftDirs
+  pageFs <- pageFiles
+  -- 有首图的文章 -> 社交卡片任务：(/posts/<slug>/og.jpg 输出, 源首图)
+  let cardSources = dedupOn fst
+        [ (cardDirOf fp ++ "/og.jpg", imgPath)
+        | fp <- postFs
+        , Just raw <- [safeReadPostRaw fp]
+        , Just imgPath <- [firstLocalImagePath fp raw] ]
+  -- 所有会被构建的页面 URL 集合（用于判断 hreflang 对端是否存在）
+  let builtUrls = Set.fromList (map postUrlOf postFs ++ map pageUrlOf pageFs)
   hakyllWith config $
-    rules postFs tagList catList serList etagList ecatList eserList imgs
+    rules postFs pageFs builtUrls cardSources tagList catList serList etagList ecatList eserList imgs
 
 -- 递归收集 content/ 下所有位图（png/jpg/jpeg/webp）；草稿目录的图不收集
 collectImages :: [FilePath] -> IO [FilePath]
@@ -242,8 +265,35 @@ postFilesToBuild files
       flags <- mapM isDraftFile files
       return [ fp | (fp, draft) <- zip files flags, not draft ]
 
-rules :: [FilePath] -> [String] -> [String] -> [String] -> [String] -> [String] -> [String] -> [FilePath] -> Rules ()
-rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
+-- 读取文章源文本（供扫描首图用）；读取失败返回 Nothing
+safeReadPostRaw :: FilePath -> Maybe String
+safeReadPostRaw fp = unsafePerformIO $ do
+  r <- try (T.unpack <$> TIO.readFile fp) :: IO (Either IOException String)
+  pure $ either (const Nothing) Just r
+{-# NOINLINE safeReadPostRaw #-}
+
+-- 独立页面源文件（与 pageRule 的匹配范围一致，排除 posts 与首页 _index）
+pageFiles :: IO [FilePath]
+pageFiles = do
+  exists <- doesDirectoryExist "content"
+  if not exists then return [] else do
+    entries <- listDirectory "content"
+    fmap concat $ forM entries $ \e -> do
+      let p = "content" </> e
+      isDir <- doesDirectoryExist p
+      if isDir
+        then do
+          fs <- listDirectory p
+          return [ p </> f | f <- fs
+                 , takeExtension f `elem` [".org", ".md"]
+                 , takeFileName f /= "_index.md"
+                 , takeFileName f /= "_index.en.md" ]
+        else return [ p | takeExtension p `elem` [".org", ".md"]
+                        , takeFileName p /= "_index.md"
+                        , takeFileName p /= "_index.en.md" ]
+
+rules :: [FilePath] -> [FilePath] -> Set.Set String -> [(String, FilePath)] -> [String] -> [String] -> [String] -> [String] -> [String] -> [String] -> [FilePath] -> Rules ()
+rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCats enSeries imagePaths = do
   let isEnFp  = isInfix ".en." . takeFileName
       zhCount = length (filter (not . isEnFp) postFs)
       enCount = length (filter isEnFp postFs)
@@ -280,8 +330,9 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
           let fpName = takeFileName (toFilePath ident)
               isEn = ".en." `isInfix` fpName
               prefix = if isEn then "en/" else ""
+              hreflangHtml = altLangHtml builtUrls (toFilePath ident)
           ctx0 <- pandocContext pandocItem
-          let ctx = ctx0 <> baseTemplateFor isEn
+          let ctx = ctx0 <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
           metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms (metaPin (itemBody pandocItem)) :: String)
           saveSnapshot "meta" metaItem
           -- 系列导航（同语言）
@@ -291,9 +342,18 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
               curUrl = maybe "/" id mUrl
               seriesNav = if null curSeries then ""
                           else renderSeriesNav (head curSeries) curUrl allInfos
-              ogImage = ogImageFor curUrl raw
+              ogImage = ogImageFor (toFilePath ident) raw
               tagsHtml = renderTermsP prefix "tags" "" curTags
               catsHtml = renderTermsP prefix "categories" "" curCats
+              meta0 = getMeta (itemBody pandocItem)
+              pTitle = metaString "title" meta0
+              pDesc  = metaString "description" meta0
+              pDate  = dateKey (metaString "date" meta0)
+              pMod   = let lm = dateKey (metaString "lastmod" meta0) in if null lm then pDate else lm
+              jsonLd = jsonLdBlock $
+                blogPostingJsonLd pTitle pDesc
+                  (joinUrl siteBaseUrl ("/" ++ curUrl)) pDate pMod ogImage
+                  authorName authorLink curTags
           ( renderHtml pandocWithToc
               >>= saveSnapshot "content"
               >>= loadAndApplyTemplate "templates/post.html"
@@ -303,7 +363,8 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
                          <> constField "postTags" tagsHtml
                          <> constField "postCategories" catsHtml )
               >>= loadAndApplyTemplate "templates/default.html"
-                    (constField "ogImage" ogImage <> ctx <> constField "isPost" "1") )
+                    (constField "ogImage" ogImage <> ctx <> constField "isPost" "1"
+                     <> constField "jsonLd" jsonLd) )
   if includeDrafts
     then match postSourcePattern postRules
     else match (fromList (map fromFilePath postFs)) postRules
@@ -320,6 +381,16 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
       bytes <- unsafeCompiler (makeWebpBytes fp)
       makeItem bytes
 
+  -- 各文章首图对应的 1200x630 JPEG 社交卡片（写到 /posts/<slug>/og.jpg）
+  -- cardSources 由 main 预先扫描首图得到：(输出路径, 源图路径)
+  forM_ cardSources $ \(outPath, srcImg) ->
+    create [fromFilePath outPath] $ do
+      route idRoute
+      compile $ do
+        bytes <- unsafeCompiler (makeSocialCardBytes srcImg)
+        makeItem bytes
+
+
   -- 需要 imagePath 与输出同名的路由（create 已指定），此处略
 
   -- 独立页面
@@ -330,7 +401,11 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
     route pageRoute
     compile $ do
       pandocItem <- readPandocAny
-      ctx <- pandocContext pandocItem
+      ident <- getUnderlying
+      let isEn = ".en." `isInfix` takeFileName (toFilePath ident)
+          hreflangHtml = altLangHtml builtUrls (toFilePath ident)
+      ctx0 <- pandocContext pandocItem
+      let ctx = ctx0 <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
       renderHtml pandocItem
         >>= loadAndApplyTemplate "templates/page.html" ctx
         >>= loadAndApplyTemplate "templates/default.html" ctx
@@ -342,6 +417,36 @@ rules postFs allTags allCats allSeries enTags enCats enSeries imagePaths = do
   -- 英文站页面（/en/）
   languageSite "en/" True "All Posts" "Tags" "Categories" "Series"
     enTags enCats enSeries enCount
+
+  -- Sitemap 与 robots.txt
+  create ["sitemap.xml"] $ do
+    route idRoute
+    compile $ do
+      items <- loadAllSnapshots postSourcePattern "meta"
+      entries <- forM items $ \item -> do
+        let body = itemBody item
+            (_, dateS, _, _, _, _, _) = decodeMeta body
+            lm = metaLastmodOf body
+            stamp = if null lm then dateKey dateS else dateKey lm
+        murl <- getRoute (itemIdentifier item)
+        return (maybe "" id murl, stamp)
+      -- 首页 + 归档/分类法列表页 + 独立页 + taxonomy 明细页
+      let langHome = [ "/", "/en/", "/posts.html", "/en/posts.html"
+                     , "/tags.html", "/en/tags.html"
+                     , "/categories.html", "/en/categories.html"
+                     , "/series.html", "/en/series.html" ]
+          pageUrls = map pageUrlOf pageFs
+          termUrls dir terms = [ "/" ++ dir ++ "/" ++ slug t ++ ".html" | t <- terms ]
+          taxonomyUrls =
+               termUrls "tags" allTags ++ termUrls "en/tags" enTags
+            ++ termUrls "categories" allCats ++ termUrls "en/categories" enCats
+            ++ termUrls "series" allSeries ++ termUrls "en/series" enSeries
+      makeItem (renderSitemap (langHome ++ pageUrls ++ taxonomyUrls)
+                [ (u, d) | (u, d) <- entries, not (null u) ])
+
+  create ["robots.txt"] $ do
+    route idRoute
+    compile $ makeItem (renderRobots (withSlash siteBaseUrl ++ "sitemap.xml"))
 
 --------------------------------------------------------------------------------
 -- 文章列表装配
@@ -391,9 +496,17 @@ encodeMetaWithTerms doc (tags, cats, seri) pin =
        , sanitize (intercalate "," tags)
        , sanitize (intercalate "," cats)
        , sanitize (intercalate "," seri)
-       , if pin then "1" else "0" ]
+       , if pin then "1" else "0"
+       , sanitize (metaString "lastmod" m) ]
   where
     sanitize = map (\c -> if c == '\t' || c == '\n' then ' ' else c)
+
+-- 从 meta 快照取 lastmod（第 8 个字段，缺失则空）
+metaLastmodOf :: String -> String
+metaLastmodOf s =
+  case splitOn '\t' s of
+    (_:_:_:_:_:_:_:lm:_) -> lm
+    _                    -> ""
 
 -- 从 Pandoc Meta 读取 pin 标志（支持 pin: true / pin: 1 / pin: yes）
 metaPin :: Pandoc -> Bool
@@ -580,16 +693,57 @@ renderPostListP prefix tpl infos = do
     return (itemBody item)
   return (concat rendered)
 
--- 计算文章 OG 分享图：正文首图（webp，绝对 URL），否则站点默认图
-ogImageFor :: String -> String -> String
-ogImageFor postUrl raw =
+-- 计算文章 OG 分享图：正文首图对应生成的 1200x630 JPEG 社交卡片（绝对 URL），
+-- 无首图则回退站点默认图。
+-- 注意：图片始终发布在 /posts/<slug>/ 下（中英共用同一份图片与卡片），
+-- 因此这里从源文件路径推导，而不是文章输出 URL（否则英文文章会指向不存在的 /en/... 路径）。
+ogImageFor :: FilePath -> String -> String
+ogImageFor srcFp raw =
   case firstLocalImage raw of
-    Just src ->
-      let dir = takeDirectory postUrl           -- posts/xxx
-          clean = if "./" `isPrefixOf` src then drop 2 src else src
-          fname = dropExtension clean ++ ".webp"
-      in siteBaseUrl ++ "/" ++ dir ++ "/" ++ fname
+    Just _  -> siteBaseUrl ++ "/" ++ cardDirOf srcFp ++ "/og.jpg"
     Nothing -> siteBaseUrl ++ "/images/og-default.png"
+
+-- 文章源文件 -> 规范的图片/卡片目录（去掉 content/ 前缀；en 与 zh 同目录）
+cardDirOf :: FilePath -> String
+cardDirOf fp = takeDirectory (dropPrefix "content/" fp)   -- posts/<slug>
+
+-- 源文章的首张本地图片绝对路径（相对 content/posts/<slug>/ 目录）
+firstLocalImagePath :: FilePath -> String -> Maybe FilePath
+firstLocalImagePath srcFp raw =
+  case firstLocalImage raw of
+    Just rel ->
+      let clean = if "./" `isPrefixOf` rel then drop 2 rel else rel
+          dir = takeDirectory srcFp
+      in Just (dir </> clean)
+    Nothing -> Nothing
+
+-- 生成 1200x630 的 JPEG 社交卡片（兼容不支持 webp 的社交平台）
+makeSocialCardBytes :: FilePath -> IO ByteString.ByteString
+makeSocialCardBytes src = do
+  let tmp = "/tmp/hakyll-ogcard-" ++ show (abs (hash src :: Int)) ++ ".jpg"
+      -- 缩放到 1200x630 并裁切成 1.91:1，jpeg q85
+      args = [ src, "-resize", "1200x630^", "-gravity", "center",
+               "-extent", "1200x630", "-quality", "85", tmp ]
+  r <- tryMagick "magick" args
+  ok <- case r of
+    Right _ -> pure True
+    Left _  -> do
+      r2 <- tryMagick "convert" args
+      case r2 of
+        Right _ -> pure True
+        Left e  -> do
+          hPutStrLn stderr ("[warn] 生成社交卡片失败: " ++ src ++ " (" ++ e ++ ")")
+          pure False
+  if ok
+    then ByteString.readFile tmp
+    else ByteString.readFile src
+  where
+    tryMagick bin a = do
+      r <- try (readProcessWithExitCode bin a "") :: IO (Either IOException (ExitCode, String, String))
+      pure $ case r of
+        Left ex                   -> Left (show ex)
+        Right (ExitSuccess, _, _) -> Right ()
+        Right (_, _, err)         -> Left (if err == "" then bin ++ " 失败" else err)
 
 -- 从 markdown/org 源找第一张本地位图
 firstLocalImage :: String -> Maybe String
@@ -666,6 +820,16 @@ slug :: String -> String
 slug = map (\c -> if c == ' ' then '-' else c) . filter keep
   where keep c = c /= '/' && c /= '#' && c /= '?'
 
+-- 首页/列表等中英成对、必然双语存在的页面：给定去语言前缀的相对路径，
+-- 生成 zh-CN 与 en 两条 hreflang（例如 "posts.html" -> /posts.html 与 /en/posts.html）
+fixedHreflang :: String -> String
+fixedHreflang rel =
+  let zhU = "/" ++ rel
+      enU = "/en/" ++ rel
+      link lang u = "<link rel=\"alternate\" hreflang=\"" ++ lang ++ "\" href=\""
+                    ++ escXML (joinUrl siteBaseUrl u) ++ "\">"
+  in link "zh-CN" zhU ++ "\n  " ++ link "en" enU
+
 -- 生成某类 taxonomy 的总览页 + 每个 term 页
 -- 为一种语言生成首页 / 分页 / RSS / 归档 / 分类法页面
 languageSite :: String -> Bool -> String -> String -> String -> String
@@ -675,6 +839,9 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
       ctx = baseTemplateFor en
       lc  = langContext en
       pageTitle n = if n == 1 then siteT else siteT ++ " · " ++ show n
+      homeHreflang =
+        "<link rel=\"alternate\" hreflang=\"zh-CN\" href=\"" ++ escXML (joinUrl siteBaseUrl "/") ++ "\">\n  "
+          ++ "<link rel=\"alternate\" hreflang=\"en\" href=\"" ++ escXML (joinUrl siteBaseUrl "/en/") ++ "\">"
 
   -- 首页
   create [fromFilePath (prefix ++ "index.html")] $ do
@@ -690,9 +857,12 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
               ( ctx <> constField "posts" list
              <> constField "pager" pager
              <> constField "sidebar" sidebar
+             <> constField "hreflang" homeHreflang
              <> constField "title" siteT )
         >>= loadAndApplyTemplate "templates/default.html"
-              (ctx <> constField "title" siteT)
+              (ctx <> constField "hreflang" homeHreflang
+                   <> constField "jsonLd" (jsonLdBlock (siteJsonLd en))
+                   <> constField "title" siteT)
 
   -- 分页
   forM_ [2 .. numPages postCount] $ \n -> create [fromFilePath (prefix ++ "page/" ++ show n ++ "/index.html")] $ do
@@ -709,14 +879,19 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
               pager = renderPager prefix n total
               sidebar = renderSidebarP prefix infos
           list <- renderPostListP prefix itemTpl chunk
+          let pageDesc = (if en then "Page " ++ show n ++ " of " else "第 " ++ show n ++ " 页：")
+                         ++ (if en then enSiteTitle else siteTitle)
+                         ++ (if en then " — all posts" else " — 全部文章")
           makeItem ""
             >>= loadAndApplyTemplate "templates/home.html"
                   ( ctx <> constField "posts" list
                  <> constField "pager" pager
                  <> constField "sidebar" sidebar
+                 <> constField "description" pageDesc
                  <> constField "title" (pageTitle n) )
             >>= loadAndApplyTemplate "templates/default.html"
-                  (ctx <> constField "title" siteT)
+                  (constField "description" pageDesc <> ctx
+                       <> constField "title" (pageTitle n))
 
   -- RSS
   create [fromFilePath (prefix ++ "index.xml")] $ do
@@ -736,7 +911,8 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
               ( ctx <> constField "title" allPostsLabel
              <> constField "items" (renderArchiveP prefix infos) )
         >>= loadAndApplyTemplate "templates/default.html"
-              (ctx <> constField "title" allPostsLabel)
+              (ctx <> constField "title" allPostsLabel
+                   <> constField "hreflang" (fixedHreflang "posts.html"))
 
   -- 分类法
   taxonomyPages prefix en "tags" tagLabel piTags eTags
@@ -835,6 +1011,77 @@ escXML = concatMap escape
     escape '\'' = "&#39;"
     escape c    = [c]
 
+-- JSON 字符串转义（用于 <script type="application/ld+json">）
+jsonStr :: String -> String
+jsonStr s = "\"" ++ concatMap esc s ++ "\""
+  where
+    esc '"'  = "\\\""
+    esc '\\' = "\\\\"
+    esc '\n' = "\\n"
+    esc '\r' = "\\r"
+    esc '\t' = "\\t"
+    -- 防止 </script> 或 < 等字符提前闭合脚本块
+    esc '<'  = "\\u003c"
+    esc '>'  = "\\u003e"
+    esc '&'  = "\\u0026"
+    esc c | fromEnum c < 0x20 = "\\u" ++ pad (showHex (fromEnum c))
+          | otherwise         = [c]
+    pad h = let h' = drop 2 h in replicate (4 - length h') '0' ++ h'
+    showHex n = let digits = "0123456789abcdef"
+                    go 0 acc = acc
+                    go x acc = go (x `div` 16) (digits !! (x `mod` 16) : acc)
+                in if n == 0 then "0" else go n ""
+
+-- 包裹成 <script type="application/ld+json">…</script>
+jsonLdBlock :: String -> String
+jsonLdBlock body =
+  "<script type=\"application/ld+json\">" ++ body ++ "</script>"
+
+-- 文章页 BlogPosting 结构化数据
+blogPostingJsonLd :: String -> String -> String -> String -> String
+                  -> String -> String -> String -> [String] -> String
+blogPostingJsonLd title desc url pubDate modDate image authorName authorUrl tags =
+  "{" ++ intercalate ","
+    [ "\"@context\":" ++ jsonStr "https://schema.org"
+    , "\"@type\":" ++ jsonStr "BlogPosting"
+    , "\"headline\":" ++ jsonStr title
+    , "\"description\":" ++ jsonStr desc
+    , "\"url\":" ++ jsonStr url
+    , "\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":" ++ jsonStr url ++ "}"
+    , "\"image\":" ++ jsonStr image
+    , "\"datePublished\":" ++ jsonStr pubDate
+    , "\"dateModified\":" ++ jsonStr modDate
+    , "\"author\":{\"@type\":\"Person\",\"name\":" ++ jsonStr authorName
+        ++ ",\"url\":" ++ jsonStr authorUrl ++ "}"
+    , "\"publisher\":{\"@type\":\"Organization\",\"name\":" ++ jsonStr siteTitle
+        ++ ",\"logo\":{\"@type\":\"ImageObject\",\"url\":"
+        ++ jsonStr (joinUrl siteBaseUrl "/images/logo-512.png") ++ "}}"
+    , "\"keywords\":" ++ jsonArray tags
+    ] ++ "}"
+
+-- 站点首页 WebSite + Organization 结构化数据
+siteJsonLd :: Bool -> String
+siteJsonLd en =
+  let home = withSlash siteBaseUrl ++ (if en then "en/" else "")
+      name = if en then enSiteTitle else siteTitle
+      desc = siteDescFor en
+  in "{" ++ intercalate ","
+    [ "\"@context\":" ++ jsonStr "https://schema.org"
+    , "\"@type\":" ++ jsonStr "WebSite"
+    , "\"name\":" ++ jsonStr name
+    , "\"url\":" ++ jsonStr home
+    , "\"description\":" ++ jsonStr desc
+    , "\"inLanguage\":" ++ jsonStr (if en then "en" else "zh-CN")
+    , "\"publisher\":{\"@type\":\"Organization\",\"name\":" ++ jsonStr siteTitle
+        ++ ",\"logo\":{\"@type\":\"ImageObject\",\"url\":"
+        ++ jsonStr (joinUrl siteBaseUrl "/images/logo-512.png") ++ "}"
+        ++ ",\"url\":" ++ jsonStr (joinUrl siteBaseUrl "/") ++ "}"
+    ] ++ "}"
+
+-- JSON 字符串数组
+jsonArray :: [String] -> String
+jsonArray xs = "[" ++ intercalate "," (map jsonStr xs) ++ "]"
+
 -- 用文章目录（去掉扩展名后）匹配 content 快照的 identifier
 lookupBody :: PostInfo -> [(String, String)] -> String
 lookupBody p bodyMap =
@@ -847,6 +1094,98 @@ lookupBody p bodyMap =
 
 withSlash :: String -> String
 withSlash s = if not (null s) && last s == '/' then s else s ++ "/"
+
+-- 生成 sitemap.xml：静态页 + 文章页（带 lastmod）
+renderSitemap :: [String] -> [(String, String)] -> String
+renderSitemap staticUrls posts = unlines $
+  [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+  , "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+  ] ++ concatMap urlEntry uniquePosts
+    ++ concatMap staticEntry (dedupOn id staticUrls)
+    ++ [ "</urlset>" ]
+  where
+    -- 用 url 去重（中英文章 URL 已各自唯一）
+    uniquePosts = dedupOn fst [ (u, d) | (u, d) <- posts, not (null u) ]
+    loc u = escXML (joinUrl siteBaseUrl u)
+    urlEntry (u, d)
+      | null d    = [ "  <url><loc>" ++ loc u ++ "</loc></url>" ]
+      | otherwise = [ "  <url><loc>" ++ loc u ++ "</loc><lastmod>" ++ escXML d ++ "</lastmod></url>" ]
+    staticEntry u = [ "  <url><loc>" ++ loc u ++ "</loc></url>" ]
+
+-- 拼接 baseUrl 与相对路径，避免出现双斜杠（baseUrl 末尾与 path 开头只保留一个 /）
+joinUrl :: String -> String -> String
+joinUrl base path =
+  let b = if not (null base) && last base == '/' then init base else base
+      p = if not (null path) && head path == '/' then path else '/' : path
+  in b ++ p
+
+-- 按 key 去重，保留首次出现
+dedupOn :: Eq b => (a -> b) -> [a] -> [a]
+dedupOn key = go []
+  where
+    go _ [] = []
+    go seen (x:xs)
+      | key x `elem` seen = go seen xs
+      | otherwise         = x : go (key x : seen) xs
+
+-- robots.txt：允许全部抓取并指向 sitemap
+renderRobots :: String -> String
+renderRobots sitemapUrl = unlines
+  [ "User-agent: *"
+  , "Allow: /"
+  , ""
+  , "Sitemap: " ++ sitemapUrl
+  ]
+
+-- 中英对照的 hreflang：根据源文件推算出另一语言的源路径与 URL，
+-- 仅当对端确实会被构建（存在于 builtUrls）时才输出，避免指向 404。
+-- 返回可直接插进 <head> 的若干 <link> 片段。
+altLangHtml :: Set.Set String -> FilePath -> String
+altLangHtml builtUrls srcFp
+  | not isAlternatable = ""
+  | null present       = ""
+  | otherwise          = intercalate "\n  " (map linkOf present)
+  where
+    isPost = "content/posts/" `isPrefixOf` srcFp
+    isAlternatable = isPost || takeExtension srcFp `elem` [".org", ".md"]
+
+    zhFp  = dropLang srcFp
+    enFp  = addLang srcFp
+    urlOf = if isPost then postUrlOf else pageUrlOf
+
+    zhUrl = if Set.member (urlOf zhFp) builtUrls then Just (urlOf zhFp) else Nothing
+    enUrl = if Set.member (urlOf enFp) builtUrls then Just (urlOf enFp) else Nothing
+
+    linkOf (lang, u) =
+      "<link rel=\"alternate\" hreflang=\"" ++ lang ++ "\" href=\""
+        ++ escXML (withSlash siteBaseUrl ++ u) ++ "\">"
+
+    present =
+      case (zhUrl, enUrl) of
+        (Just zh, Just en) -> [("zh-CN", zh), ("en", en)]
+        _                  -> []
+
+    -- 去掉 .en 得到中文源: x/index.en.md -> x/index.md
+    dropLang fp =
+      let dir = takeDirectory fp
+          fn  = takeFileName fp
+      in dir </> replaceInfix ".en." "." fn
+    -- 加上 .en 得到英文源: x/index.md -> x/index.en.md
+    addLang fp =
+      let dir = takeDirectory fp
+          fn  = takeFileName fp
+      in dir </> (if ".en." `isInfix` fn then fn else replaceInfix "." ".en." fn)
+
+    replaceInfix needle repl hay =
+      case breakOn needle hay of
+        Just (pre, post) -> pre ++ repl ++ post
+        Nothing          -> hay
+    breakOn needle hay = go "" hay
+      where
+        go _ [] = Nothing
+        go acc s@(c:cs)
+          | needle `isPrefixOf` s = Just (reverse acc, drop (length needle) s)
+          | otherwise             = go (c:acc) cs
 
 -- 把 ISO/日期串转成 RFC822（RSS pubDate）
 rfc822 :: String -> String
@@ -1259,13 +1598,14 @@ pandocContext item =
       statsHtml =
         "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>约 " ++ show minutes ++ " 分钟</span>"
         ++ "<span class=\"meta-item\">" ++ show wc ++ " 字</span>"
-  in pure $ baseTemplate
+      -- 文章自带 description 优先（Hakyll 的 <> 为左优先），否则由调用方的 baseTemplateFor 提供
+      descField = if null desc then mempty else constField "description" desc
+  in pure $ descField
        <> constField "title" title
        <> constField "date" date
        <> constField "lastmod" lastmod
        <> constField "updatedMeta" updatedHtml
        <> constField "statsMeta" statsHtml
-       <> constField "description" desc
 
 getMeta :: Pandoc -> Meta
 getMeta (Pandoc m _) = m
@@ -1350,9 +1690,23 @@ baseTemplateFor en =
   <> constField "authorLink" authorLink
   <> constField "githubUser" (cfgGithub siteConfig)
   <> constField "utterancesRepo" (cfgUtterances siteConfig)
-  <> constField "description" ""
+  <> optField "googleSiteVerification" googleVerification
+  <> optField "googleAnalyticsId" googleAnalyticsId
+  <> constField "description" siteDesc
   <> constField "ogImage" (withSlash siteBaseUrl ++ "images/og-default.png")
   <> langContext en
+  where
+    siteDesc = siteDescFor en
+
+-- 站点描述（按语言，英文缺省回退中文）
+siteDescFor :: Bool -> String
+siteDescFor en
+  | en        = let ede = cfgEnDesc siteConfig in if null ede then cfgDesc siteConfig else ede
+  | otherwise = cfgDesc siteConfig
+
+-- 仅在非空时提供该字段，便于模板用 $if$ 判断（Hakyll 把空串视为真）
+optField :: String -> String -> Context String
+optField k v = if null v then mempty else constField k v
 
 -- 语言相关字段（覆盖中文默认）：标题、html lang、导航前缀、语言切换目标
 langContext :: Bool -> Context String
@@ -1369,9 +1723,12 @@ langContext en =
 --------------------------------------------------------------------------------
 
 postRoute :: Routes
-postRoute = customRoute $ \ident ->
-  let fp   = toFilePath ident
-      rest = dropPrefix "content/posts/" fp
+postRoute = customRoute $ \ident -> postUrlOf (toFilePath ident)
+
+-- 文章源文件 -> 输出 URL（纯函数，供 sitemap / hreflang 复用）
+postUrlOf :: FilePath -> String
+postUrlOf fp =
+  let rest = dropPrefix "content/posts/" fp
       dir  = takeDirectory rest
       fname = takeFileName rest
       en   = ".en." `isInfix` fname
@@ -1394,8 +1751,12 @@ dropPrefix p s
 
 -- 独立页面：content/<path> -> <path>.html（去掉 content/ 前缀与源扩展名）
 pageRoute :: Routes
-pageRoute = customRoute $ \ident ->
-  let rest = dropPrefix "content/" (toFilePath ident)
+pageRoute = customRoute $ \ident -> pageUrlOf (toFilePath ident)
+
+-- 独立页面源文件 -> 输出 URL（纯函数）
+pageUrlOf :: FilePath -> String
+pageUrlOf fp =
+  let rest = dropPrefix "content/" fp
       fname = takeFileName rest
       dir   = takeDirectory rest
       en    = ".en." `isInfix` fname
@@ -1403,9 +1764,8 @@ pageRoute = customRoute $ \ident ->
       -- 英文页放到 en/ 下：about/index.en.md -> en/about/index.html
       outDir = if en then (if dir == "." then "en" else "en/" ++ dir) else dir
       -- base 可能是 index.en（因为 takeBaseName 取首个点前的部分），重新算
-      outBase = if en then takeUntilDot fname else base
+      outBase = if en then takeWhile (/= '.') fname else base
   in (if outDir == "." then "" else outDir ++ "/") ++ outBase ++ ".html"
-  where takeUntilDot = takeWhile (/= '.')
 
 -- 文章图片：content/posts/<dir>/<file> -> posts/<dir>/<file>
 postImageRoute :: Routes

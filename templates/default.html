@@ -24,6 +24,9 @@
   <link rel="stylesheet" href="/css/main.css">
   <link rel="stylesheet" href="/lib/katex/katex.min.css">
   <link rel="canonical" href="$siteBaseUrl$$url$">
+  $if(googleAnalyticsId)$<link rel="preconnect" href="https://www.googletagmanager.com">$endif$
+  $if(hreflang)$$hreflang$$endif$
+  $if(googleSiteVerification)$<meta name="google-site-verification" content="$googleSiteVerification$">$endif$
   <link rel="alternate" type="application/rss+xml" href="/index.xml" title="$siteTitle$">
   <link rel="icon" href="/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
@@ -40,13 +43,18 @@
   <meta property="og:url" content="$siteBaseUrl$$url$">
   $if(ogImage)$
   <meta property="og:image" content="$ogImage$">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="$title$">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="$ogImage$">
+  <meta name="twitter:image:alt" content="$title$">
   $else$
   <meta name="twitter:card" content="summary">
   $endif$
   <meta name="twitter:title" content="$title$">
   $if(description)$<meta name="twitter:description" content="$description$">$endif$
+  $if(jsonLd)$$jsonLd$$endif$
 </head>
 <body id="top" data-lightbox="true" data-code-copy="true" data-label-expand="展开" data-label-collapse="收起" data-label-copy="复制代码" data-label-close-image="关闭图片" data-label-image-preview="图片预览">
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
@@ -192,29 +200,22 @@
     });
   </script>
 
-  <!-- Analytics: Google gtag (lazy) -->
+  <!-- Analytics: Google gtag (async, 尽早但非阻塞) -->
+  $if(googleAnalyticsId)$
   <script>
     (function () {
-      var loaded = false;
-      function load() {
-        if (loaded) return; loaded = true;
-        window.dataLayer = window.dataLayer || [];
-        function gtag() { dataLayer.push(arguments); }
-        window.gtag = gtag;
-        gtag("js", new Date());
-        gtag("config", "G-G3NQT6J1BY", { anonymize_ip: true });
-        var script = document.createElement("script");
-        script.async = true;
-        script.src = "https://www.googletagmanager.com/gtag/js?id=G-G3NQT6J1BY";
-        document.head.appendChild(script);
-      }
-      function schedule() {
-        if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 3000 });
-        else setTimeout(load, 1500);
-      }
-      if (document.readyState === "complete") schedule();
-      else window.addEventListener("load", schedule);
+      var GA_ID = "$googleAnalyticsId$";
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { dataLayer.push(arguments); }
+      window.gtag = gtag;
+      gtag("js", new Date());
+      gtag("config", GA_ID, { anonymize_ip: true });
+      var script = document.createElement("script");
+      script.async = true;
+      script.src = "https://www.googletagmanager.com/gtag/js?id=" + GA_ID;
+      document.head.appendChild(script);
     })();
   </script>
+  $endif$
 </body>
 </html>
