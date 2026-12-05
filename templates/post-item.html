@@ -1,12 +1,12 @@
 <article class="post-item$if(pin)$ post-item-pinned$endif$">
   <div class="post-item-body">
     <div class="post-item-meta">
-      $if(pin)$<span class="post-item-pin"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pin"/></svg>置顶</span>$endif$
+      $if(pin)$<span class="post-item-pin"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pin"/></svg>$uiPinned$</span>$endif$
       <time datetime="$date$">$date$</time>
-      $if(categories)$<span class="post-item-categories">收录于 $categories$</span>$endif$
+      $if(categories)$<span class="post-item-categories">$uiFiledUnder$ $categories$</span>$endif$
     </div>
     <h2 class="post-item-title"><a href="$url$">$title$</a></h2>
     $if(description)$<div class="post-item-summary">$description$</div>$endif$
-    <a class="read-more" href="$url$">阅读更多</a>
+    <a class="read-more" href="$url$">$uiReadMore$</a>
   </div>
 </article>

@@ -9,7 +9,7 @@ import           System.Environment           (lookupEnv)
 import qualified Data.Yaml                    as Yaml
 import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
 import           Data.Char                    (isDigit, isSpace, toLower)
-import           Data.List                    (intercalate, nub, sortBy)
+import           Data.List                    (intercalate, isSuffixOf, nub, sortBy)
 import qualified Data.Set                     as Set
 import           Data.Maybe                   (fromMaybe, mapMaybe)
 import           Data.Ord                     (comparing, Down (..))
@@ -333,7 +333,7 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
               prefix = if isEn then "en/" else ""
               hreflangHtml = altLangHtml builtUrls (toFilePath ident)
           ctx0 <- pandocContext pandocItem
-          let ctx = ctx0 <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
+          let ctx = ctx0 <> constField "langSwitchUrl" (langSwitchFor builtUrls (toFilePath ident) isEn) <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
           metaItem <- makeItem (encodeMetaWithTerms (itemBody pandocItem) terms (metaPin (itemBody pandocItem)) :: String)
           saveSnapshot "meta" metaItem
           -- 系列导航（同语言）
@@ -342,7 +342,7 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
           let (curTags, curCats, curSeries) = terms
               curUrl = maybe "/" id mUrl
               seriesNav = if null curSeries then ""
-                          else renderSeriesNav (head curSeries) curUrl allInfos
+                          else renderSeriesNav isEn (head curSeries) curUrl allInfos
               ogImage = ogImageFor (toFilePath ident) raw
               tagsHtml = renderTermsP prefix "tags" "" curTags
               catsHtml = renderTermsP prefix "categories" "" curCats
@@ -408,7 +408,7 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
           hreflangHtml = altLangHtml builtUrls (toFilePath ident)
           hasMath = hasMathIn (itemBody pandocItem)
       ctx0 <- pandocContext pandocItem
-      let ctx = ctx0 <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
+      let ctx = ctx0 <> constField "langSwitchUrl" (langSwitchFor builtUrls (toFilePath ident) isEn) <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
              <> (if hasMath then constField "hasMath" "1" else mempty)
       renderHtml pandocItem
         >>= loadAndApplyTemplate "templates/page.html" ctx
@@ -691,8 +691,9 @@ renderPostListP prefix tpl infos = do
            <> constField "title" (piTitle p)
            <> constField "date" (piDate p)
            <> constField "description" (piDesc p)
-           <> constField "categories" catsHtml
+           <> (if null catsHtml then mempty else constField "categories" catsHtml)
            <> (if piPin p then constField "pin" "1" else mempty)
+           <> uiContext (prefix == "en/")
     item <- applyTemplate tpl ctx =<< makeItem ("" :: String)
     return (itemBody item)
   return (concat rendered)
@@ -949,10 +950,10 @@ taxonomyPages prefix en dirName label extractor allTerms = do
       list <- renderPostListP prefix itemTpl matched
       makeItem ""
         >>= loadAndApplyTemplate "templates/list.html"
-              ( baseTemplateFor en <> constField "title" (label ++ "：" ++ term)
+              ( baseTemplateFor en <> constField "title" (if en then label ++ ": " ++ term else label ++ "：" ++ term)
              <> constField "items" ("<div class=\"post-list\">" ++ list ++ "</div>") )
         >>= loadAndApplyTemplate "templates/default.html"
-              (baseTemplateFor en <> constField "title" (label ++ "：" ++ term))
+              (baseTemplateFor en <> constField "title" (if en then label ++ ": " ++ term else label ++ "：" ++ term))
 
 
 termCounts :: (PostInfo -> [String]) -> [PostInfo] -> [(String, Int)]
@@ -1140,6 +1141,21 @@ renderRobots sitemapUrl = unlines
   , ""
   , "Sitemap: " ++ sitemapUrl
   ]
+
+-- 语言切换按钮的目标：对端语言版本会被构建时直接指向它，否则回到对端首页
+langSwitchFor :: Set.Set String -> FilePath -> Bool -> String
+langSwitchFor builtUrls srcFp en
+  | Set.member route builtUrls = "/" ++ dropIndexHtml route
+  | otherwise                  = if en then "/" else "/en/"
+  where
+    isPost  = "content/posts/" `isPrefixOf` srcFp
+    fn      = takeFileName srcFp
+    otherFn = if en then replaceFirst ".en." "." fn else replaceFirst "." ".en." fn
+    route   = (if isPost then postUrlOf else pageUrlOf) (takeDirectory srcFp </> otherFn)
+    dropIndexHtml r = if "index.html" `isSuffixOf` r then take (length r - length ("index.html" :: String)) r else r
+    replaceFirst needle repl hay =
+      let (pre, post) = T.breakOn (T.pack needle) (T.pack hay)
+      in if T.null post then hay else T.unpack pre ++ repl ++ T.unpack (T.drop (length needle) post)
 
 -- 中英对照的 hreflang：根据源文件推算出另一语言的源路径与 URL，
 -- 仅当对端确实会被构建（存在于 builtUrls）时才输出，避免指向 404。
@@ -1504,11 +1520,11 @@ renderTermsP prefix dirName label ts
     link t = "<a href=\"/" ++ prefix ++ dirName ++ "/" ++ slug t ++ ".html\">#"
              ++ escHTML t ++ "</a>"
 
-renderSeriesNav :: String -> String -> [PostInfo] -> String
-renderSeriesNav series curUrl infos =
+renderSeriesNav :: Bool -> String -> String -> [PostInfo] -> String
+renderSeriesNav en series curUrl infos =
   let members = filter (elem series . piSeries) infos
   in if length members <= 1 then ""
-     else "<details class=\"series-nav\" open><summary><span class=\"series-label\">系列 &mdash; "
+     else "<details class=\"series-nav\" open><summary><span class=\"series-label\">" ++ (if en then "Series" else "系列") ++ " &mdash; "
        ++ esc series ++ "</span></summary><ol class=\"series-list\">"
        ++ concatMap (li curUrl) members ++ "</ol></details>"
   where
@@ -1599,6 +1615,7 @@ buildToc heads
 pandocContext :: Item Pandoc -> Compiler (Context String)
 pandocContext item =
   let meta    = getMeta (itemBody item)
+      isEnItem = ".en." `isInfix` takeFileName (toFilePath (itemIdentifier item))
       title   = metaString "title" meta
       date    = dateKey (metaString "date" meta)
       lastmod = dateKey (metaString "lastmod" meta)
@@ -1606,14 +1623,14 @@ pandocContext item =
       -- 仅在更新时间晚于发布日期时生成「更新于」片段（空串则不输出）
       updatedHtml
         | not (null lastmod) && lastmod /= date =
-            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>更新于 <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
+            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>" ++ (if isEnItem then "Updated" else "更新于") ++ " <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
         | otherwise = ""
       bodyText = T.unpack (stringifyInlines (allInlines (itemBody item)))
       wc       = wordCountOf bodyText
       minutes  = max 1 ((wc + 227) `div` 228)
       statsHtml =
-        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>约 " ++ show minutes ++ " 分钟</span>"
-        ++ "<span class=\"meta-item\">" ++ show wc ++ " 字</span>"
+        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>" ++ (if isEnItem then show minutes ++ " min read" else "约 " ++ show minutes ++ " 分钟") ++ "</span>"
+        ++ "<span class=\"meta-item\">" ++ show wc ++ (if isEnItem then " words" else " 字") ++ "</span>"
       -- 文章自带 description 优先（Hakyll 的 <> 为左优先），否则由调用方的 baseTemplateFor 提供
       descField = if null desc then mempty else constField "description" desc
   in pure $ descField
@@ -1733,6 +1750,38 @@ langContext en =
   <> constField "navPrefix" (if en then "/en" else "")
   <> constField "langSwitchUrl" (if en then "/" else "/en/")
   <> constField "langSwitchLabel" (if en then "简体中文" else "English")
+  <> constField "langSwitchLang" (if en then "zh-CN" else "en")
+  <> uiContext en
+
+-- 界面文案（中 / 英）：模板里用 $uiXxx$ 引用，英文页不再出现中文按钮、标签和提示
+uiContext :: Bool -> Context String
+uiContext en = mconcat [ constField k (if en then e else z) | (k, z, e) <- uiStrings ]
+
+uiStrings :: [(String, String, String)]
+uiStrings =
+  [ ("uiSkipToContent", "跳到正文", "Skip to content")
+  , ("uiMainNav", "主导航", "Main")
+  , ("uiMenu", "菜单", "Menu")
+  , ("uiToggleTheme", "切换主题", "Toggle theme")
+  , ("uiToggleLayout", "切换布局", "Toggle layout")
+  , ("uiLayoutFull", "铺满全屏", "Full width")
+  , ("uiLayoutDefault", "默认布局", "Default width")
+  , ("uiBackToTop", "返回顶部", "Back to top")
+  , ("uiExpand", "展开", "Expand")
+  , ("uiCollapse", "收起", "Collapse")
+  , ("uiCopyCode", "复制代码", "Copy code")
+  , ("uiCloseImage", "关闭图片", "Close image")
+  , ("uiImagePreview", "图片预览", "Image preview")
+  , ("uiPublished", "发布于", "Published")
+  , ("uiContents", "目录", "Contents")
+  , ("uiComments", "评论", "Comments")
+  , ( "uiCommentsNoscript"
+    , "请启用 JavaScript 以查看由 <a href=\"https://utteranc.es/\">Utterances</a> 驱动的评论。"
+    , "Enable JavaScript to see the comments, powered by <a href=\"https://utteranc.es/\">Utterances</a>." )
+  , ("uiPinned", "置顶", "Pinned")
+  , ("uiFiledUnder", "收录于", "Filed under")
+  , ("uiReadMore", "阅读更多", "Read more")
+  ]
 
 --------------------------------------------------------------------------------
 -- 路由：content/posts/<slug>/index.{md,org} -> posts/<slug>/index.html

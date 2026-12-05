@@ -11,7 +11,7 @@
           </a>
         </div>
         <div class="post-meta-line post-meta-secondary">
-          $if(date)$<span class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>发布于 <time datetime="$date$">$date$</time></span>$endif$
+          $if(date)$<span class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>$uiPublished$ <time datetime="$date$">$date$</time></span>$endif$
           $updatedMeta$
           $if(date)$$statsMeta$$endif$
         </div>
@@ -22,7 +22,7 @@
     $endif$
     $if(hasToc)$
     <details class="toc-inline">
-      <summary>目录</summary>
+      <summary>$uiContents$</summary>
       <div class="toc-content">$toc$</div>
     </details>
     $endif$
@@ -36,9 +36,9 @@
     </footer>
 
     <section class="comments" id="comments">
-      <h2 class="comments-title">评论</h2>
+      <h2 class="comments-title">$uiComments$</h2>
       <div id="utterances-container"></div>
-      <noscript><p>请启用 JavaScript 以查看由 <a href="https://utteranc.es/">Utterances</a> 驱动的评论。</p></noscript>
+      <noscript><p>$uiCommentsNoscript$</p></noscript>
       <script>
         (function () {
           var repo = "$utterancesRepo$";
@@ -79,7 +79,7 @@
   $if(hasToc)$
   <aside class="post-rail">
     <div class="toc-rail">
-      <h2 class="toc-title">目录</h2>
+      <h2 class="toc-title">$uiContents$</h2>
       <div class="toc-content">$toc$</div>
     </div>
   </aside>
