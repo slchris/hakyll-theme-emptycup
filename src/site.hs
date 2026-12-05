@@ -919,6 +919,26 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
               (ctx <> constField "title" allPostsLabel
                    <> constField "hreflang" (fixedHreflang "posts.html"))
 
+  -- 404 页：Cloudflare Pages 按目录就近找 404.html，/en/ 下的缺页用 en/404.html；nginx 见 default.conf
+  create [fromFilePath (prefix ++ "404.html")] $ do
+    route idRoute
+    compile $ do
+      let (title404, msg404, homeLabel) =
+            (if en
+               then ( "Page not found"
+                    , "The page you requested does not exist. It may have been moved or deleted."
+                    , "Back to home" )
+               else ("页面未找到", "你访问的页面不存在，可能已被移动或删除。", "返回首页")) :: (String, String, String)
+          bodyHtml = "<div class=\"list-page not-found\"><h1 class=\"page-title\">" ++ title404
+            ++ "</h1><p>" ++ msg404 ++ "</p><p><a href=\"/" ++ prefix ++ "\">" ++ homeLabel
+            ++ "</a></p></div>"
+      makeItem bodyHtml
+        >>= loadAndApplyTemplate "templates/default.html"
+              ( constField "description" msg404
+             <> ctx
+             <> constField "title" title404
+             <> constField "noindex" "1" )
+
   -- 分类法
   taxonomyPages prefix en "tags" tagLabel piTags eTags
   taxonomyPages prefix en "categories" catLabel piCategories eCats
