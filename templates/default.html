@@ -22,7 +22,7 @@
   <title>$title$ - $siteTitle$</title>
   <link rel="stylesheet" href="/css/chroma.css">
   <link rel="stylesheet" href="/css/main.css">
-  <link rel="stylesheet" href="/lib/katex/katex.min.css">
+  $if(hasMath)$<link rel="stylesheet" href="/lib/katex/katex.min.css">$endif$
   <link rel="canonical" href="$siteBaseUrl$$url$">
   $if(googleAnalyticsId)$<link rel="preconnect" href="https://www.googletagmanager.com">$endif$
   $if(hreflang)$$hreflang$$endif$
@@ -182,23 +182,11 @@
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arrow-up"/></svg>
     </a>
   </div>
-  <script src="/js/mermaid-10.9.8.min.js"></script>
+  $if(hasMath)$<script>window.__emptycupMath = true;</script>
+  <script defer src="/lib/katex/katex.min.js"></script>
+  <script defer src="/lib/katex/auto-render.min.js"></script>$endif$
+  <script>window.__emptycupMermaid = true; window.__emptycupMermaidSrc = "/js/mermaid-10.9.8.min.js";</script>
   <script src="/js/main.js" defer></script>
-  <script src="/lib/katex/katex.min.js"></script>
-  <script src="/lib/katex/auto-render.min.js"></script>
-  <script>
-    document.addEventListener("DOMContentLoaded", function () {
-      if (window.renderMathInElement) {
-        renderMathInElement(document.body, {
-          delimiters: [
-            {left: "$$", right: "$$", display: true},
-            {left: "$", right: "$", display: false}
-          ]
-        });
-      }
-      if (window.mermaid) { mermaid.initialize({ startOnLoad: true }); }
-    });
-  </script>
 
   <!-- Analytics: Google gtag (async, 尽早但非阻塞) -->
   $if(googleAnalyticsId)$

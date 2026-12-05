@@ -36,7 +36,7 @@ import           Text.Pandoc.Options
 import           Text.Pandoc.Extensions         (Extension (Ext_implicit_figures),
                                                disableExtension)
 import           Text.Pandoc.Readers          (readMarkdown, readOrg)
-import           Text.Pandoc.Walk             (walk)
+import           Text.Pandoc.Walk             (query, walk)
 import           Text.Pandoc.Writers          (writeHtml5String)
 
 import           Hakyll
@@ -326,6 +326,7 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
               terms = parseOrgTerms raw
               (withIds, tocHtml) = addHeadingIds (itemBody pandocItem)
               pandocWithToc = fmap (const withIds) pandocItem
+              hasMath = hasMathIn (itemBody pandocItem)
           ident <- getUnderlying
           let fpName = takeFileName (toFilePath ident)
               isEn = ".en." `isInfix` fpName
@@ -364,7 +365,8 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
                          <> constField "postCategories" catsHtml )
               >>= loadAndApplyTemplate "templates/default.html"
                     (constField "ogImage" ogImage <> ctx <> constField "isPost" "1"
-                     <> constField "jsonLd" jsonLd) )
+                     <> constField "jsonLd" jsonLd
+                     <> (if hasMath then constField "hasMath" "1" else mempty)) )
   if includeDrafts
     then match postSourcePattern postRules
     else match (fromList (map fromFilePath postFs)) postRules
@@ -404,8 +406,10 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
       ident <- getUnderlying
       let isEn = ".en." `isInfix` takeFileName (toFilePath ident)
           hreflangHtml = altLangHtml builtUrls (toFilePath ident)
+          hasMath = hasMathIn (itemBody pandocItem)
       ctx0 <- pandocContext pandocItem
       let ctx = ctx0 <> baseTemplateFor isEn <> constField "hreflang" hreflangHtml
+             <> (if hasMath then constField "hasMath" "1" else mempty)
       renderHtml pandocItem
         >>= loadAndApplyTemplate "templates/page.html" ctx
         >>= loadAndApplyTemplate "templates/default.html" ctx
@@ -1454,15 +1458,27 @@ admonitionHtml typ title inner = unlines
   , "  <div class=\"admonition-content\">" ++ inner ++ "</div>"
   , "</div>" ]
 
+-- HTML 输出选项：公式输出为 \( \) / \[ \] 定界的 TeX 源码，由 main.js 的 KaTeX auto-render 渲染。
+-- pandoc 默认的 PlainMath 会把公式转成近似 HTML，KaTeX 就无从渲染了。
+htmlWriterOptions :: WriterOptions
+htmlWriterOptions = defaultHakyllWriterOptions { writerHTMLMathMethod = MathJax "" }
+
+-- 正文是否用到公式（决定是否加载 KaTeX）
+hasMathIn :: Pandoc -> Bool
+hasMathIn = not . null . query isMath
+  where
+    isMath (Math _ _) = [()]
+    isMath _          = []
+
 blocksToHtml :: [Block] -> String
 blocksToHtml bs =
-  case runPure $ writeHtml5String defaultHakyllWriterOptions (Pandoc nullMeta bs) of
+  case runPure $ writeHtml5String htmlWriterOptions (Pandoc nullMeta bs) of
     Right t -> T.unpack t
     Left _  -> ""
 
 renderHtml :: Item Pandoc -> Compiler (Item String)
 renderHtml item =
-  case runPure $ writeHtml5String defaultHakyllWriterOptions (itemBody item) of
+  case runPure $ writeHtml5String htmlWriterOptions (itemBody item) of
     Left err  -> fail ("HTML 输出失败: " ++ show err)
     Right txt -> makeItem (T.unpack txt)
 
