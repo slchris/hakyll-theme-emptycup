@@ -343,6 +343,8 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
               curUrl = maybe "/" id mUrl
               seriesNav = if null curSeries then ""
                           else renderSeriesNav isEn (head curSeries) curUrl allInfos
+              relatedHtml = renderRelated isEn curUrl allInfos
+              postNavHtml = renderPostNav isEn curUrl allInfos
               ogImage = ogImageFor (toFilePath ident) raw
               tagsHtml = renderTermsP prefix "tags" "" curTags
               catsHtml = renderTermsP prefix "categories" "" curCats
@@ -359,10 +361,12 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
               >>= saveSnapshot "content"
               >>= loadAndApplyTemplate "templates/post.html"
                     ( ctx <> constField "toc" tocHtml
-                         <> constField "hasToc" (if null tocHtml then "" else "1")
-                         <> constField "seriesNav" seriesNav
-                         <> constField "postTags" tagsHtml
-                         <> constField "postCategories" catsHtml )
+                         <> optField "hasToc" (if null tocHtml then "" else "1")
+                         <> optField "seriesNav" seriesNav
+                         <> optField "postTags" tagsHtml
+                         <> optField "postCategories" catsHtml
+                         <> optField "postNav" postNavHtml
+                         <> optField "relatedPosts" relatedHtml )
               >>= loadAndApplyTemplate "templates/default.html"
                     (constField "ogImage" ogImage <> ctx <> constField "isPost" "1"
                      <> constField "jsonLd" jsonLd
@@ -1576,6 +1580,42 @@ renderSeriesNav en series curUrl infos =
     esc = concatMap (\c -> case c of
       '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
 
+-- 文章页底部的上一篇 / 下一篇：同语言，按发布日期；上一篇是更早的一篇
+renderPostNav :: Bool -> String -> [PostInfo] -> String
+renderPostNav en curUrl infos =
+  case break ((== curUrl) . piUrl) infos of
+    (_, []) -> ""
+    (newer, _ : older) ->
+      let link cls rel lbl p =
+            "<a class=\"" ++ cls ++ "\" href=\"/" ++ escHTML (piUrl p) ++ "\" rel=\"" ++ rel ++ "\">"
+            ++ "<span class=\"post-nav-label\">" ++ lbl ++ "</span>"
+            ++ "<span class=\"post-nav-title\">" ++ escHTML (piTitle p) ++ "</span></a>"
+          links = map (link "post-nav-prev" "prev" (uiText en "uiPrevPost")) (take 1 older)
+               ++ map (link "post-nav-next" "next" (uiText en "uiNextPost")) (take 1 (reverse newer))
+      in if null links then ""
+         else "<nav class=\"post-nav\" aria-label=\"" ++ uiText en "uiPostNav" ++ "\">"
+              ++ concat links ++ "</nav>"
+
+-- 相关文章：同语言，排除当前文章和同系列文章（系列导航里已经列出）；
+-- 按共享标签 x2 + 共享分类打分，取前 4 篇，同分时新文章优先
+renderRelated :: Bool -> String -> [PostInfo] -> String
+renderRelated en curUrl infos =
+  case filter ((== curUrl) . piUrl) infos of
+    [] -> ""
+    (cur : _) ->
+      let shared f p = length (filter (`elem` f cur) (f p))
+          score p = 2 * shared piTags p + shared piCategories p
+          sameSeries p = any (`elem` piSeries cur) (piSeries p)
+          ranked = sortBy (comparing (\(s, p) -> (Down s, Down (piDate p))))
+                     [ (score p, p) | p <- infos, piUrl p /= curUrl, not (sameSeries p) ]
+          picked = take 4 [ p | (s, p) <- ranked, s > 0 ]
+          item p = "<li><a href=\"/" ++ escHTML (piUrl p) ++ "\">" ++ escHTML (piTitle p) ++ "</a>"
+                   ++ "<time datetime=\"" ++ escHTML (piDate p) ++ "\">" ++ escHTML (piDate p) ++ "</time></li>"
+      in if null picked then ""
+         else "<aside class=\"related-posts\" aria-labelledby=\"related-posts-title\">"
+              ++ "<h2 class=\"related-title\" id=\"related-posts-title\">" ++ uiText en "uiRelated" ++ "</h2>"
+              ++ "<ul class=\"related-list\">" ++ concatMap item picked ++ "</ul></aside>"
+
 --------------------------------------------------------------------------------
 -- 目录：给 heading 加 id 并生成嵌套 TOC
 --------------------------------------------------------------------------------
@@ -1797,6 +1837,12 @@ langContext en =
 uiContext :: Bool -> Context String
 uiContext en = mconcat [ constField k (if en then e else z) | (k, z, e) <- uiStrings ]
 
+-- 在 Haskell 里拼 HTML 时取界面文字，和模板里的 $uiXxx$ 用同一张表
+uiText :: Bool -> String -> String
+uiText en key = case [ if en then e else z | (k, z, e) <- uiStrings, k == key ] of
+  (s : _) -> s
+  []      -> key
+
 uiStrings :: [(String, String, String)]
 uiStrings =
   [ ("uiSkipToContent", "跳到正文", "Skip to content")
@@ -1821,6 +1867,10 @@ uiStrings =
   , ("uiPinned", "置顶", "Pinned")
   , ("uiFiledUnder", "收录于", "Filed under")
   , ("uiReadMore", "阅读更多", "Read more")
+  , ("uiRelated", "相关文章", "Related posts")
+  , ("uiPostNav", "文章导航", "Post navigation")
+  , ("uiPrevPost", "上一篇", "Previous")
+  , ("uiNextPost", "下一篇", "Next")
   ]
 
 --------------------------------------------------------------------------------

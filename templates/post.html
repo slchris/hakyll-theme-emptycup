@@ -31,9 +31,11 @@
     </div>
 
     <footer class="article-footer">
-      $if(postCategories)$<div class="post-categories">$postCategories$</div>$endif$
-      $if(postTags)$<div class="post-tags">$postTags$</div>$endif$
+      $if(postCategories)$$postCategories$$endif$
+      $if(postTags)$$postTags$$endif$
+      $if(postNav)$$postNav$$endif$
     </footer>
+    $if(relatedPosts)$$relatedPosts$$endif$
 
     <section class="comments" id="comments">
       <h2 class="comments-title">$uiComments$</h2>
