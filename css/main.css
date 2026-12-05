@@ -2310,3 +2310,10 @@ html[lang|="zh"] .post-item-title {
     color: inherit;
   }
 }
+
+/* KaTeX：较长的块级公式在窄屏上横向滚动，不把页面撑宽 */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2em 0;
+}
