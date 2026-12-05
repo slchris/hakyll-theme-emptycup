@@ -479,8 +479,53 @@
     if (nodes.length) {
       window.mermaid.run({ nodes: nodes }).catch(function (error) {
         console.error("mermaid render failed", error);
+      }).then(function () {
+        fitMermaid();
+        watchMermaidWidth();
       });
     }
+  }
+
+  /* 过宽的图（比如参与者很多的时序图）按容器宽度缩小后字会小到看不清。
+     缩放比例低于 MERMAID_MIN_SCALE 时改用固定宽度，由 pre 横向滚动。 */
+  var MERMAID_MIN_SCALE = 0.75;
+  function fitMermaid() {
+    document.querySelectorAll("pre.mermaid").forEach(function (pre) {
+      var svg = pre.querySelector("svg");
+      var box = svg && svg.viewBox && svg.viewBox.baseVal;
+      if (!box || !box.width) return;
+      if (!svg.hasAttribute("data-max-width")) svg.setAttribute("data-max-width", svg.style.maxWidth || "");
+      var style = window.getComputedStyle(pre);
+      var avail = pre.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+      var wide = avail > 0 && avail < box.width * MERMAID_MIN_SCALE;
+      svg.style.width = wide ? Math.round(box.width * MERMAID_MIN_SCALE) + "px" : "";
+      svg.style.maxWidth = wide ? "none" : svg.getAttribute("data-max-width");
+      pre.classList.toggle("mermaid-wide", wide);
+      if (wide) pre.setAttribute("tabindex", "0");
+      else pre.removeAttribute("tabindex");
+    });
+  }
+
+  var mermaidWatching = false;
+  function watchMermaidWidth() {
+    if (mermaidWatching) return;
+    mermaidWatching = true;
+    if (!("ResizeObserver" in window)) {
+      window.addEventListener("resize", fitMermaid);
+      return;
+    }
+    var queued = false;
+    var observer = new ResizeObserver(function () {
+      if (queued) return;
+      queued = true;
+      window.requestAnimationFrame(function () {
+        queued = false;
+        fitMermaid();
+      });
+    });
+    document.querySelectorAll("pre.mermaid").forEach(function (pre) {
+      observer.observe(pre);
+    });
   }
 
   function rerenderMermaid() {

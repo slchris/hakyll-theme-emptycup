@@ -1731,6 +1731,12 @@ html[data-theme="dark"] .chroma .sh-cmd {
   height: auto;
 }
 
+/* 过宽的图由 main.js 按最小缩放比例给出固定宽度，这里负责横向滚动 */
+.article-body pre.mermaid.mermaid-wide {
+  overflow-x: auto;
+  text-align: left;
+}
+
 .highlight.is-collapsed pre,
 .code-block.is-collapsed pre {
   overflow: hidden;
