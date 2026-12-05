@@ -902,7 +902,7 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
   create [fromFilePath (prefix ++ "index.xml")] $ do
     route idRoute
     compile $ do
-      infos <- take 20 <$> loadPostInfosFor en
+      infos <- take 10 <$> loadPostInfosFor en
       bodies <- loadContentBodies
       makeItem (renderFeedFor en infos bodies)
 
@@ -996,7 +996,7 @@ renderFeedFor en infos bodies = unlines $
     bodyMap = map (\(i, b) -> (toFilePath i, b)) bodies
     entry p =
       let link = withSlash siteBaseUrl ++ piUrl p
-          fullBody = lookupBody p bodyMap
+          fullBody = stripCodeMarkup (lookupBody p bodyMap)
       in [ "<item>"
          , "<title>" ++ escXML (piTitle p) ++ "</title>"
          , "<link>" ++ escXML link ++ "</link>"
@@ -1005,6 +1005,26 @@ renderFeedFor en infos bodies = unlines $
          , "<description>" ++ escXML (if null fullBody then piDesc p else fullBody) ++ "</description>"
          , "</item>"
          ]
+
+-- RSS 阅读器拿不到站点 CSS：代码块里的高亮 <span> 和行号锚点 <a href="#cbN-M"></a> 只会增加体积，
+-- 这里去掉，只留纯文本。<pre> 里的代码已经转义过，出现的 "<" 只可能是标签。
+stripCodeMarkup :: String -> String
+stripCodeMarkup = outside
+  where
+    outside [] = []
+    outside s@(c : cs)
+      | "<pre" `isPrefixOf` s =
+          let (tag, rest) = break (== '>') s
+          in tag ++ take 1 rest ++ inside (drop 1 rest)
+      | otherwise = c : outside cs
+    inside [] = []
+    inside s@(c : cs)
+      | "</pre>" `isPrefixOf` s = "</pre>" ++ outside (drop 6 s)
+      | "<span" `isPrefixOf` s || "</span>" `isPrefixOf` s = inside (drop 1 (dropWhile (/= '>') s))
+      | "<a " `isPrefixOf` s
+      , (_, _ : afterOpen) <- break (== '>') s
+      , "</a>" `isPrefixOf` afterOpen = inside (drop 4 afterOpen)
+      | otherwise = c : inside cs
 
 escXML :: String -> String
 escXML = concatMap escape
