@@ -237,7 +237,7 @@ html:not([data-theme="light"]) /* TextWhitespace */ .chroma .w { color:#6e7681 }
 
 /* --- Pandoc / Skylighting token classes (GitHub light) --- */
 pre code.sourceCode { color: #1f2328; }
-code.sourceCode .kw, code.sourceCode .kw { color:#cf222e }
+code.sourceCode .kw, code.sourceCode .cf { color:#cf222e }
 code.sourceCode .dt { color:#0550ae }
 code.sourceCode .dv, code.sourceCode .bn, code.sourceCode .fl { color:#0550ae }
 code.sourceCode .ch, code.sourceCode .st { color:#0a3069 }
@@ -261,7 +261,8 @@ code.sourceCode .an { color:#0550ae }
 
 /* --- Pandoc / Skylighting token classes (GitHub dark) --- */
 html[data-theme="dark"] pre code.sourceCode { color: #c9d1d9; }
-html[data-theme="dark"] code.sourceCode .kw { color:#ff7b72 }
+html[data-theme="dark"] code.sourceCode .kw,
+html[data-theme="dark"] code.sourceCode .cf { color:#ff7b72 }
 html[data-theme="dark"] code.sourceCode .dt { color:#79c0ff }
 html[data-theme="dark"] code.sourceCode .dv,
 html[data-theme="dark"] code.sourceCode .bn,
@@ -285,3 +286,35 @@ html[data-theme="dark"] code.sourceCode .im { color:#d2a8ff }
 html[data-theme="dark"] code.sourceCode .al { color:#ff7b72; font-weight:bold }
 html[data-theme="dark"] code.sourceCode .do { color:#d2a8ff }
 html[data-theme="dark"] code.sourceCode .an { color:#79a8ff }
+
+/* --- Pandoc / Skylighting token classes (GitHub dark, system preference) ---
+   For readers without JavaScript: nothing sets data-theme for them, and the page
+   follows the system setting. */
+@media (prefers-color-scheme: dark) {
+html:not([data-theme="light"]) pre code.sourceCode { color: #c9d1d9; }
+html:not([data-theme="light"]) code.sourceCode .kw,
+html:not([data-theme="light"]) code.sourceCode .cf { color:#ff7b72 }
+html:not([data-theme="light"]) code.sourceCode .dt { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .dv,
+html:not([data-theme="light"]) code.sourceCode .bn,
+html:not([data-theme="light"]) code.sourceCode .fl { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .ch,
+html:not([data-theme="light"]) code.sourceCode .st { color:#a5d6ff }
+html:not([data-theme="light"]) code.sourceCode .co { color:#8b949e; font-style:italic }
+html:not([data-theme="light"]) code.sourceCode .ot { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .fu { color:#d2a8ff }
+html:not([data-theme="light"]) code.sourceCode .va { color:#ffa657 }
+html:not([data-theme="light"]) code.sourceCode .op { color:#ff7b72 }
+html:not([data-theme="light"]) code.sourceCode .bu { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .ex { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .pp { color:#8b949e }
+html:not([data-theme="light"]) code.sourceCode .at { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .cn { color:#79c0ff }
+html:not([data-theme="light"]) code.sourceCode .sc { color:#ff7b72 }
+html:not([data-theme="light"]) code.sourceCode .vs,
+html:not([data-theme="light"]) code.sourceCode .ss { color:#a5d6ff }
+html:not([data-theme="light"]) code.sourceCode .im { color:#d2a8ff }
+html:not([data-theme="light"]) code.sourceCode .al { color:#ff7b72; font-weight:bold }
+html:not([data-theme="light"]) code.sourceCode .do { color:#d2a8ff }
+html:not([data-theme="light"]) code.sourceCode .an { color:#79a8ff }
+}

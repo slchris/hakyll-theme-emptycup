@@ -8,7 +8,7 @@ import           System.IO.Unsafe             (unsafePerformIO)
 import           System.Environment           (lookupEnv)
 import qualified Data.Yaml                    as Yaml
 import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
-import           Data.Char                    (isDigit, isSpace, toLower)
+import           Data.Char                    (isAlpha, isDigit, isSpace, toLower)
 import           Data.List                    (intercalate, isSuffixOf, nub, sortBy)
 import qualified Data.Set                     as Set
 import           Data.Maybe                   (fromMaybe, mapMaybe)
@@ -33,7 +33,7 @@ import           System.Process               (readProcessWithExitCode)
 import           Text.Pandoc                  (runPure)
 import           Text.Pandoc.Definition
 import           Text.Pandoc.Options
-import           Text.Pandoc.Extensions         (Extension (Ext_implicit_figures),
+import           Text.Pandoc.Extensions         (Extension (Ext_implicit_figures, Ext_tex_math_dollars),
                                                disableExtension)
 import           Text.Pandoc.Readers          (readMarkdown, readOrg)
 import           Text.Pandoc.Walk             (query, walk)
@@ -1289,7 +1289,8 @@ readPandocAny = do
   bodyItem <- getResourceString
   let body0 = itemBody bodyItem
       isOrg = takeExtension (toFilePath ident) == ".org"
-      body  = if isOrg then body0 else normalizeLists (preprocessShortcodes body0)
+      isEn  = ".en." `isInfix` takeFileName (toFilePath ident)
+      body  = if isOrg then body0 else normalizeLists (preprocessShortcodes isEn body0)
       opts  = defaultHakyllReaderOptions
                 { readerExtensions = disableExtension Ext_implicit_figures
                                        (readerExtensions defaultHakyllReaderOptions) }
@@ -1298,7 +1299,7 @@ readPandocAny = do
   let imgBase = imageBaseFor (toFilePath ident)
   case res of
     Left err  -> fail $ "Pandoc 解析失败 (" ++ toFilePath ident ++ "): " ++ show err
-    Right doc -> makeItem (transformOrg imgBase doc)
+    Right doc -> makeItem (transformOrg isEn imgBase doc)
 
 -- 图片引用的绝对基础路径：content/posts/x/index.md -> /posts/x/
 imageBaseFor :: FilePath -> String
@@ -1311,23 +1312,41 @@ imageBaseFor fp =
 -- Hugo shortcode → 原生 Markdown 预处理（admonition / mermaid / rawhtml）
 --------------------------------------------------------------------------------
 
-preprocessShortcodes :: String -> String
-preprocessShortcodes = unlines . go . lines
+-- 围栏代码块里的内容原样保留：文章里拿短代码举例时不能被转换
+preprocessShortcodes :: Bool -> String -> String
+preprocessShortcodes en = unlines . go Nothing . lines
   where
-    go [] = []
-    go (l:ls)
-      | Just (typ, title) <- parseAdmonitionOpen l =
+    go _ [] = []
+    go (Just fence) (l:ls)
+      | closesFence fence l = l : go Nothing ls
+      | otherwise           = l : go (Just fence) ls
+    go Nothing (l:ls)
+      | Just fence <- opensFence l = l : go (Just fence) ls
+      | Just admonition <- parseAdmonitionOpen l =
           let (inner, rest) = splitAtTag "/admonition" ls
-          in admonitionToMd typ title inner ++ go rest
-    go (l:ls)
+          in admonitionToMd en admonition inner ++ go Nothing rest
       | isOpenTag "mermaid" l =
           let (inner, rest) = splitAtTag "/mermaid" ls
-          in ("```mermaid" : inner ++ ["```"]) ++ go rest
-    go (l:ls)
+          in ("```mermaid" : inner ++ ["```"]) ++ go Nothing rest
       | isOpenTag "rawhtml" l =
           let (inner, rest) = splitAtTag "/rawhtml" ls
-          in ("```{=html}" : inner ++ ["```"]) ++ go rest
-    go (l:ls) = l : go ls
+          in ("```{=html}" : inner ++ ["```"]) ++ go Nothing rest
+      | otherwise = l : go Nothing ls
+
+-- 围栏代码块的开头：(围栏字符, 围栏长度)
+opensFence :: String -> Maybe (Char, Int)
+opensFence l = case dropWhile (== ' ') l of
+  s@(c:_)
+    | c == '`' || c == '~'
+    , (fence, info) <- span (== c) s
+    , length fence >= 3
+    , c == '~' || '`' `notElem` info -> Just (c, length fence)
+  _ -> Nothing
+
+-- 围栏代码块的结尾：同一种字符，不比开头短，这一行没有别的内容
+closesFence :: (Char, Int) -> String -> Bool
+closesFence (c, n) l =
+  let s = trimStr l in length s >= n && all (== c) s
 
 containsTag :: String -> String -> Bool
 containsTag tag l = (tag `isInfix` l)
@@ -1398,40 +1417,61 @@ isOpenTag name l =
      || t == ("{{% " ++ name ++ " %}}")
      || ((("{{< " ++ name) `isPrefixOf` t) && ((name ++ ">}}") `isInfix` t))
 
--- 把 admonition 内容转成带 class 的原始 HTML（Pandoc 会原样保留 div 标签）
-admonitionToMd :: String -> String -> [String] -> [String]
-admonitionToMd typ title inner =
-  [ "<div class=\"admonition admonition-" ++ typ ++ "\">"
-  , "<div class=\"admonition-title\"><span>" ++ title ++ "</span></div>"
-  , "<div class=\"admonition-content\">"
-  ] ++ inner ++ [ "</div></div>" ]
+-- 短代码形式的提示框：外壳作为原始 HTML 原样输出，中间的内容照常按 Markdown 解析
+admonitionToMd :: Bool -> (String, String, Bool) -> [String] -> [String]
+admonitionToMd en (typ, title, open) inner =
+  [ "", "```{=html}", admonitionOpenHtml en typ title open, "```", "" ]
+  ++ inner
+  ++ [ "", "```{=html}", admonitionCloseHtml open, "```", "" ]
 
--- 解析 {{< admonition type "title" >}} 或 {{< admonition type=.. title=".." >}}
-parseAdmonitionOpen :: String -> Maybe (String, String)
-parseAdmonitionOpen line =
-  let t = trimStr line
-  in if "{{< admonition" `isPrefixOf` t
-       then
-         let argsStr = takeWhile (/= '>')
-                         (drop (length ("{{< admonition" :: String)) t)
-             toks = words argsStr
-             typTok = case toks of
-                        (x:_) | not ("=" `isInfix` x) -> x
-                        _ -> "note"
-             title = let q = extractQuoted t
-                     in if not (null q) then q
-                        else case drop 1 (filter (not . ("=" `isInfix`)) toks) of
-                               (w:_) -> w
-                               []    -> "提示"
-         in Just (map toLower typTok, title)
-       else Nothing
+-- 提示框的开头：{{< admonition type "title" open >}} 或
+-- {{< admonition type=.. title=".." open=.. >}}。
+-- 返回 (类型, 标题, 是否展开)；没写标题时标题为空串，由 admonitionOpenHtml 按类型补上
+parseAdmonitionOpen :: String -> Maybe (String, String, Bool)
+parseAdmonitionOpen line
+  | tagOpen `isPrefixOf` t, startsArgs rest =
+      Just ( if null typ then "note" else typ
+           , arg "title" 1
+           , map toLower (arg "open" 2) /= "false" )
+  | otherwise = Nothing
+  where
+    t = trimStr line
+    tagOpen = "{{< admonition" :: String
+    rest = drop (length tagOpen) t
+    -- 排除 {{< admonitionfoo 这样只是开头相同的名字
+    startsArgs s = case s of
+      []    -> True
+      (c:_) -> isSpace c || ">}}" `isPrefixOf` s
+    args = shortcodeArgs rest
+    -- 命名参数优先，没有时取第 n 个位置参数
+    arg :: String -> Int -> String
+    arg name n =
+      case [ v | (k, v) <- args, k == name ] ++ drop n [ v | (k, v) <- args, null k ] of
+        (v:_) -> v
+        []    -> ""
+    typ = map toLower (filter isAlphaNumC (arg "type" 0))
 
--- 取第一个双引号内字符串
-extractQuoted :: String -> String
-extractQuoted s =
-  case dropWhile (/= '"') s of
-    (_:rest) -> takeWhile (/= '"') rest
-    []       -> ""
+-- 短代码的参数，读到 >}} 为止：按空白分开，双引号里的空白不分；
+-- name=value 得到 (name, value)，单独的值名字为空
+shortcodeArgs :: String -> [(String, String)]
+shortcodeArgs = map named . tokens
+  where
+    tokens :: String -> [String]
+    tokens s = case dropWhile isSpace s of
+      [] -> []
+      s' | ">}}" `isPrefixOf` s' -> []
+         | otherwise -> let (tok, rest) = token False s' in tok : tokens rest
+    token :: Bool -> String -> (String, String)
+    token _ [] = ([], [])
+    token quoted s@(c:cs)
+      | c == '"' = keep c (token (not quoted) cs)
+      | not quoted && (isSpace c || ">}}" `isPrefixOf` s) = ([], s)
+      | otherwise = keep c (token quoted cs)
+    keep c (tok, rest) = (c : tok, rest)
+    named :: String -> (String, String)
+    named tok = case break (== '=') tok of
+      (name, _ : value) | not (null name), all isAlpha name -> (name, dropQuotes value)
+      _ -> ("", dropQuotes tok)
 
 trimStr :: String -> String
 trimStr = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
@@ -1440,8 +1480,9 @@ isPrefixOf :: String -> String -> Bool
 isPrefixOf p s = take (length p) s == p
 
 -- Org 自定义块 → admonition / mermaid；图片 → webp + lightbox
-transformOrg :: String -> Pandoc -> Pandoc
-transformOrg base = walk (transformImg base) . walk transformBlock
+transformOrg :: Bool -> String -> Pandoc -> Pandoc
+transformOrg en base =
+  walk (transformImg base) . walk (concatMap (transformBlock en) :: [Block] -> [Block])
 
 transformImg :: String -> Inline -> Inline
 transformImg base (Image attr alt (srcT, title))
@@ -1472,24 +1513,38 @@ isLocalRaster src =
 toWebpSrc :: String -> String
 toWebpSrc src = dropExtension src ++ ".webp"
 
-transformBlock :: Block -> Block
-transformBlock (Div (ident, classes, kvs) bs) =
+-- 一个块可能展开成几个（提示框 = 开头标记 + 原来的内容 + 结尾标记），所以返回列表
+transformBlock :: Bool -> Block -> [Block]
+transformBlock en (Div (ident, classes, kvs) bs) =
   case (extractAdmonition classes, extractMermaid classes) of
-    (Just (typ, title), _) ->
-      RawBlock "html" (T.pack $ admonitionHtml typ title (blocksToHtml bs))
+    (Just typ, _) ->
+      -- Org 的 #+BEGIN_NOTE、Markdown 的 ::: note。内容留在文档里和正文一起渲染，
+      -- 里面的代码块才会接着正文编号，不会出现重复的 id
+      [ RawBlock "html" (T.pack (admonitionOpenHtml en typ "" True)) ]
+      ++ bs
+      ++ [ RawBlock "html" (T.pack (admonitionCloseHtml True)) ]
     (_, Just _) ->
-      RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ blocksToHtml bs ++ "\n</pre>")
-    _ -> Div (ident, classes, kvs) bs
-transformBlock (CodeBlock (ident, classes, kvs) code)
+      [ RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ blocksToHtml bs ++ "\n</pre>") ]
+    _ -> [ Div (ident, classes, kvs) bs ]
+transformBlock _ (CodeBlock (ident, classes, kvs) code)
   | any (\c -> map toLower (T.unpack c) == "mermaid") classes =
-      RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ T.unpack code ++ "\n</pre>")
-  | otherwise = CodeBlock (ident, classes, kvs) code
-transformBlock b = b
+      -- 源码转义后再放进页面。Mermaid 读的是元素的 innerHTML 并自己解码；不转义的话
+      -- 源码里的 <br/> 会变成真的换行元素，main.js 存下来供切换主题时重绘的文本里就没有它了
+      [ RawBlock "html" (T.pack $ "<pre class=\"mermaid\">\n" ++ escHTML (T.unpack code) ++ "\n</pre>") ]
+  | otherwise = [ CodeBlock (ident, map highlightName classes, kvs) code ]
+transformBlock _ b = [b]
 
-extractAdmonition :: [T.Text] -> Maybe (String, String)
+-- 代码块的语言名里，高亮器（skylighting）不认识、但有同一种语法的，换成它认识的名字
+highlightName :: T.Text -> T.Text
+highlightName c = case T.toLower c of
+  "shell" -> "bash"
+  "hcl"   -> "terraform"
+  _       -> c
+
+extractAdmonition :: [T.Text] -> Maybe String
 extractAdmonition cs =
-  case [ lc c | c <- cs, lc c `elem` admonitionTypes ] of
-    (t:_) -> Just (t, titleize t)
+  case [ lc c | c <- cs, lc c `elem` map fst admonitionKinds ] of
+    (t:_) -> Just t
     []    -> Nothing
   where lc = map toLower . T.unpack
 
@@ -1498,25 +1553,63 @@ extractMermaid cs
   | any (\c -> map toLower (T.unpack c) == "mermaid") cs = Just "mermaid"
   | otherwise                                            = Nothing
 
-admonitionTypes :: [String]
-admonitionTypes =
-  [ "note","abstract","info","tip","success","question","warning"
-  , "failure","danger","bug","example","quote","important","caution" ]
+-- 提示框的类型：图标（default.html 里图标集的 id）和没写标题时用的标题（中、英）
+admonitionKinds :: [(String, (String, String, String))]
+admonitionKinds =
+  [ ("note",      ("i-pencil",         "笔记", "Note"))
+  , ("abstract",  ("i-list",           "摘要", "Abstract"))
+  , ("info",      ("i-info",           "信息", "Info"))
+  , ("tip",       ("i-lightbulb",      "提示", "Tip"))
+  , ("success",   ("i-check-circle",   "成功", "Success"))
+  , ("question",  ("i-help-circle",    "问题", "Question"))
+  , ("warning",   ("i-alert-triangle", "警告", "Warning"))
+  , ("failure",   ("i-x-circle",       "失败", "Failure"))
+  , ("danger",    ("i-alert-octagon",  "危险", "Danger"))
+  , ("bug",       ("i-bug",            "缺陷", "Bug"))
+  , ("example",   ("i-list",           "示例", "Example"))
+  , ("quote",     ("i-quote",          "引用", "Quote"))
+  , ("important", ("i-alert-circle",   "重要", "Important"))
+  , ("caution",   ("i-alert-triangle", "注意", "Caution")) ]
 
-titleize :: String -> String
-titleize t = case t of
-  "note" -> "笔记"; "abstract" -> "摘要"; "info" -> "信息"; "tip" -> "提示"
-  "success" -> "成功"; "question" -> "问题"; "warning" -> "警告"
-  "failure" -> "失败"; "danger" -> "危险"; "bug" -> "缺陷"; "example" -> "示例"
-  "quote" -> "引用"; "important" -> "重要"; "caution" -> "注意"
-  _ -> "提示"
+-- 提示框的外壳，到内容区的开头为止。open 为 False 时用 <details>，默认收起。
+-- 图标写明宽高：RSS 阅读器里没有站点的样式，不写的话它会按默认尺寸撑出一大块空白
+admonitionOpenHtml :: Bool -> String -> String -> Bool -> String
+admonitionOpenHtml en typ title open =
+  "<" ++ box ++ " class=\"admonition admonition-" ++ typ ++ "\">\n"
+  ++ "<" ++ bar ++ " class=\"admonition-title\">"
+  ++ "<svg class=\"icon\" viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" aria-hidden=\"true\">"
+  ++ "<use href=\"#" ++ icon ++ "\"/></svg>"
+  ++ "<span>" ++ shown ++ "</span></" ++ bar ++ ">\n"
+  ++ "<div class=\"admonition-content\">"
+  where
+    (box, bar) = if open then ("div", "div") else ("details", "summary") :: (String, String)
+    (icon, zhTitle, enTitle) =
+      fromMaybe ("i-info", "提示", "Note") (lookup typ admonitionKinds)
+    shown
+      | not (null title) = inlineMarkdownHtml title
+      | en               = escHTML enTitle
+      | otherwise        = escHTML zhTitle
 
-admonitionHtml :: String -> String -> String -> String
-admonitionHtml typ title inner = unlines
-  [ "<div class=\"admonition admonition-" ++ typ ++ "\">"
-  , "  <div class=\"admonition-title\"><span>" ++ title ++ "</span></div>"
-  , "  <div class=\"admonition-content\">" ++ inner ++ "</div>"
-  , "</div>" ]
+admonitionCloseHtml :: Bool -> String
+admonitionCloseHtml open = "</div>\n" ++ (if open then "</div>" else "</details>")
+
+-- 作者写的提示框标题按行内 Markdown 渲染成 HTML：引号、撇号的写法和正文一致，也能用行内代码。
+-- $ 按字面处理（标题里的 $HOME 不是公式）。解析出来不是单独一段行内内容时（比如以 # 开头）
+-- 当作纯文本
+inlineMarkdownHtml :: String -> String
+inlineMarkdownHtml s =
+  case runPure (readMarkdown opts (T.pack s)) of
+    Right (Pandoc _ [Para ils])  -> render ils
+    Right (Pandoc _ [Plain ils]) -> render ils
+    _                            -> escHTML s
+  where
+    opts = defaultHakyllReaderOptions
+             { readerExtensions = disableExtension Ext_tex_math_dollars
+                                    (readerExtensions defaultHakyllReaderOptions) }
+    render ils =
+      case runPure (writeHtml5String htmlWriterOptions (Pandoc nullMeta [Plain ils])) of
+        Right t -> reverse (dropWhile (== '\n') (reverse (T.unpack t)))
+        Left _  -> escHTML s
 
 -- HTML 输出选项：公式输出为 \( \) / \[ \] 定界的 TeX 源码，由 main.js 的 KaTeX auto-render 渲染。
 -- pandoc 默认的 PlainMath 会把公式转成近似 HTML，KaTeX 就无从渲染了。
@@ -1676,15 +1769,23 @@ isAlphaNumC c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit c
 isCJK :: Char -> Bool
 isCJK c = c >= '\x4e00' && c <= '\x9fff'
 
+-- 目录：二级标题一层，三级标题嵌在它所属的二级标题下面。main.css 里目录的缩进、字重
+-- 和「当前小节所在的章节」高亮都是按嵌套列表写的（.toc-content ul ul）。
+-- 前面没有二级标题可挂的三级标题，和二级标题并列
 buildToc :: [(Int, String, String)] -> String
 buildToc heads
   | null visible = ""
-  | otherwise = "<nav class=\"toc\"><ul>" ++ concatMap item visible ++ "</ul></nav>"
+  | otherwise = "<nav class=\"toc\"><ul>" ++ sections visible ++ "</ul></nav>"
   where
     visible = [ h | h@(l, _, _) <- heads, l >= 2 && l <= 3 ]
-    item (l, i, t) =
-      "<li class=\"toc-l" ++ show l ++ "\"><a href=\"#" ++ esc i ++ "\""
-      ++ (if l == 3 then " class=\"toc-sub\"" else "") ++ ">" ++ esc t ++ "</a></li>"
+    sections [] = ""
+    sections (h@(l, _, _) : rest)
+      | l == 2, (subs@(_:_), rest') <- span isSub rest =
+          "<li>" ++ link h ++ "<ul>" ++ concatMap item subs ++ "</ul></li>" ++ sections rest'
+      | otherwise = item h ++ sections rest
+    isSub (l, _, _) = l == 3
+    item h = "<li>" ++ link h ++ "</li>"
+    link (_, i, t) = "<a href=\"#" ++ esc i ++ "\">" ++ esc t ++ "</a>"
     esc = concatMap (\c -> case c of
       '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
 
@@ -1717,6 +1818,8 @@ pandocContext item =
        <> constField "title" title
        <> constField "date" date
        <> constField "lastmod" lastmod
+       -- post.html 把它直接当 HTML 输出，所以先转义
+       <> optField "subtitle" (escHTML (metaString "subtitle" meta))
        <> constField "updatedMeta" updatedHtml
        <> constField "statsMeta" statsHtml
 
@@ -1759,13 +1862,25 @@ wordCountOf = go 0 False
     isAlphaNumASCII c =
       (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit c
 
+-- 行内元素的纯文本（目录项、图片 alt、摘要、字数都从这里取字）。
+-- 英文引号在 pandoc 里是一个包着内容的 Quoted 节点，漏掉它的话引号里的字会整段消失
 stringifyInlines :: [Inline] -> T.Text
 stringifyInlines = T.concat . map go
   where go (Str t)       = t
         go Space         = " "
         go SoftBreak     = " "
+        go LineBreak     = " "
         go (Emph xs)     = stringifyInlines xs
         go (Strong xs)   = stringifyInlines xs
+        go (Underline xs)   = stringifyInlines xs
+        go (Strikeout xs)   = stringifyInlines xs
+        go (Superscript xs) = stringifyInlines xs
+        go (Subscript xs)   = stringifyInlines xs
+        go (SmallCaps xs)   = stringifyInlines xs
+        go (Quoted SingleQuote xs) = "\8216" <> stringifyInlines xs <> "\8217"
+        go (Quoted DoubleQuote xs) = "\8220" <> stringifyInlines xs <> "\8221"
+        go (Cite _ xs)   = stringifyInlines xs
+        go (Span _ xs)   = stringifyInlines xs
         go (Code _ t)    = t
         go (Link _ xs _) = stringifyInlines xs
         go _             = ""
@@ -1858,6 +1973,7 @@ uiStrings =
   , ("uiCopyCode", "复制代码", "Copy code")
   , ("uiCloseImage", "关闭图片", "Close image")
   , ("uiImagePreview", "图片预览", "Image preview")
+  , ("uiDiagramLoading", "图表加载中…", "Loading diagram…")
   , ("uiPublished", "发布于", "Published")
   , ("uiContents", "目录", "Contents")
   , ("uiComments", "评论", "Comments")

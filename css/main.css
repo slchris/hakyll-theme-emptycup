@@ -1500,6 +1500,19 @@ html[lang|="zh"] .article-body {
   letter-spacing: -0.01em;
 }
 
+/* Without a size of their own, h5 and h6 fall back to the browser's 0.83em and 0.67em
+   and come out smaller than the text they head. */
+.article-body h5,
+.article-body h6 {
+  font-size: 1.0625rem;
+  margin: 1.6em 0 0.45em;
+  letter-spacing: 0;
+}
+
+.article-body h6 {
+  color: var(--text-soft);
+}
+
 .article-body p {
   margin: 0 0 1.25em;
   text-wrap: pretty;
@@ -1638,7 +1651,9 @@ body[data-lightbox="true"] .article-body img {
   content: " ↓";
 }
 
-.article-body code:not(.chroma) {
+/* Code inside a block: the block provides the background. (The selector must not
+   outrank the one for inline code below, or inline code loses its background too.) */
+.article-body pre code {
   padding: 0;
   border: 0;
   background: none;
@@ -1733,6 +1748,37 @@ html[data-theme="dark"] .chroma .sh-cmd {
 .article-body pre.mermaid svg {
   max-width: 100%;
   height: auto;
+}
+
+/* Until Mermaid has drawn a diagram, the block holds only its source. Keep the source
+   out of sight, under a note that the diagram is on its way. */
+html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed) {
+  position: relative;
+  min-height: 96px;
+  color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed)::before {
+  content: attr(data-loading);
+  position: absolute;
+  top: 36px;
+  left: 0;
+  right: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+/* Where the source is all there will be, it is shown as code: without JavaScript,
+   and for a diagram that could not be drawn. */
+html:not(.js) .article-body pre.mermaid,
+.article-body pre.mermaid.mermaid-failed {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  text-align: left;
 }
 
 /* 过宽的图由 main.js 按最小缩放比例给出固定宽度，这里负责横向滚动 */
@@ -1867,6 +1913,11 @@ details.admonition summary::-webkit-details-marker {
 details.admonition summary::after {
   content: "";
   flex: 1;
+}
+
+/* Collapsed, the title bar is the whole box: pad it evenly */
+details.admonition:not([open]) > summary {
+  padding-bottom: 14px;
 }
 
 .admonition-content {
@@ -2398,6 +2449,15 @@ html[lang|="zh"] .post-item-title {
 
   .article-body a {
     color: inherit;
+  }
+
+  /* Diagrams the reader never scrolled to have not been drawn: print their source */
+  html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed) {
+    color: inherit;
+  }
+
+  html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed)::before {
+    content: none;
   }
 }
 

@@ -480,6 +480,14 @@
       window.mermaid.run({ nodes: nodes }).catch(function (error) {
         console.error("mermaid render failed", error);
       }).then(function () {
+        /* A block that didn't end up with a drawing is one Mermaid couldn't draw.
+           Put its source back and have the stylesheet show it as code. */
+        nodes.forEach(function (pre) {
+          var first = pre.firstElementChild;
+          var drawn = !!first && first.nodeName.toLowerCase() === "svg";
+          if (!drawn) pre.textContent = pre.getAttribute("data-src") || "";
+          pre.classList.toggle("mermaid-failed", !drawn);
+        });
         fitMermaid();
         watchMermaidWidth();
       });
@@ -534,9 +542,18 @@
       var source = pre.getAttribute("data-src");
       if (!source) return;
       pre.removeAttribute("data-processed");
+      pre.classList.remove("mermaid-failed");
       pre.textContent = source;
     });
     initMermaid();
+  }
+
+  /* Mermaid isn't going to draw these diagrams: have the stylesheet show their
+     source as code instead of the "loading" note. */
+  function showMermaidSource(nodes) {
+    nodes.forEach(function (pre) {
+      pre.classList.add("mermaid-failed");
+    });
   }
 
   var mermaidLoading = false;
@@ -557,13 +574,23 @@
     };
     script.onerror = function () {
       mermaidLoading = false;
+      showMermaidSource(document.querySelectorAll("pre.mermaid"));
     };
     document.head.appendChild(script);
   }
 
   function startMermaid() {
     var nodes = document.querySelectorAll("pre.mermaid");
-    if (!nodes.length || !window.__emptycupMermaid) return;
+    if (!nodes.length) return;
+    if (!window.__emptycupMermaid) {
+      showMermaidSource(nodes);
+      return;
+    }
+    /* The stylesheet shows this in place of the source until the diagram is drawn */
+    var loadingLabel = body.getAttribute("data-label-diagram-loading") || "";
+    nodes.forEach(function (node) {
+      node.setAttribute("data-loading", loadingLabel);
+    });
     if (!("IntersectionObserver" in window)) {
       loadMermaid();
       return;
