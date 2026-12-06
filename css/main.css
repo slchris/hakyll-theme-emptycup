@@ -422,12 +422,16 @@ html[data-layout="full"] .layout-toggle .layout-label-default {
     margin-left: auto;
   }
 
+  /* The menu is taller than a phone held sideways, so it scrolls inside the header */
   .site-header.nav-open .mobile-nav {
     display: flex;
     flex-direction: column;
+    max-height: calc(100vh - 53px);
+    max-height: calc(100dvh - 53px);
     padding: 6px 20px 16px;
     border-top: 1px solid var(--border);
     background: var(--bg);
+    overflow-y: auto;
   }
 
   .mobile-nav a {
