@@ -1831,7 +1831,7 @@ pandocContext item =
       minutes  = max 1 ((wc + 227) `div` 228)
       statsHtml =
         metaItemHtml "clock" (uiTextN isEnItem "uiReadingTime" minutes)
-        ++ "<span class=\"meta-item\">" ++ uiTextN isEnItem "uiWordCount" wc ++ "</span>"
+        ++ metaItemHtml "file-text" (uiTextN isEnItem "uiWordCount" wc)
       -- 文章自带 description 优先（Hakyll 的 <> 为左优先），否则由调用方的 baseTemplateFor 提供
       descField = if null desc then mempty else constField "description" desc
   in pure $ descField

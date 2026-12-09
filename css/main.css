@@ -39,10 +39,10 @@
   --gutter: 64px;
   --page-width: 1700px;
 
-  /* 页面顶部留白：列表页、首页、文章页各一档；文章页在 700px 断点里改小 */
+  /* 页面顶部留白：列表页和文章页共用一档，两种页面的标题落在同一高度，手机上在 700px 断点里改小；
+     首页单独一档 */
   --page-top: 72px;
   --page-top-home: 48px;
-  --page-top-article: 64px;
 
   /* 控件尺寸：图标按钮和分页按钮用 control-size，手机上在 700px 断点里放大；
      compact 给代码块复制按钮和布局切换 */
@@ -498,7 +498,7 @@ html[data-layout="full"] .layout-toggle .layout-label-default {
 
 @media (max-width: 700px) {
   :root {
-    --page-top-article: 32px;
+    --page-top: 40px;
     --control-size: 40px;
   }
 
@@ -996,7 +996,7 @@ html[data-layout="full"] .layout-toggle .layout-label-default {
   justify-content: center;
   max-width: var(--content-width);
   margin: 0 auto;
-  padding-top: var(--page-top-article);
+  padding-top: var(--page-top);
 }
 
 .post-layout.with-rail {
@@ -1149,7 +1149,7 @@ html[data-layout="full"] .layout-toggle .layout-label-default {
 .article-page {
   max-width: var(--content-width);
   margin: 0 auto;
-  padding-top: var(--page-top-article);
+  padding-top: var(--page-top);
 }
 
 .article-title {

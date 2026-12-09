@@ -167,9 +167,8 @@ Values shared by several components are CSS variables at the top of
 | `--card-padding` | 20px | sidebar cards |
 | `--card-padding-large` | 28px | post cards on wide screens |
 | `--card-padding-compact` | 14px 18px | series and previous/next strips |
-| `--page-top` | 72px | space above list pages |
+| `--page-top` | 72px (40px on phones) | space above list pages, articles and standalone pages, so their titles line up |
 | `--page-top-home` | 48px | space above the home page |
-| `--page-top-article` | 64px (32px on phones) | space above articles and standalone pages |
 
 The header buttons, the code copy button, back to top and the lightbox close
 button all use `.icon-button`. A variant only sets the `--icon-button-*`
