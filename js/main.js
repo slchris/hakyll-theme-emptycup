@@ -205,10 +205,37 @@
      --------------------------------------------------------------------- */
   var copyEnabled = body.getAttribute("data-code-copy") === "true";
   var maxLines = parseInt(body.getAttribute("data-max-code-lines") || "0", 10);
-  var expandLabel = body.getAttribute("data-label-expand") || "Expand";
+  /* {n} in the expand label stands for the block's line count. */
+  var expandLabel = body.getAttribute("data-label-expand") || "Expand ({n} lines)";
   var collapseLabel = body.getAttribute("data-label-collapse") || "Collapse";
+  var copiedLabel = body.getAttribute("data-label-copied") || "Copied";
+  var copyFailedLabel = body.getAttribute("data-label-copy-failed") || "Copy failed";
+  var codeBlocks = document.querySelectorAll(".article-body pre:not(.mermaid)");
 
-  document.querySelectorAll(".article-body pre:not(.mermaid)").forEach(function (pre) {
+  /* A copy only swaps the button's icon; this hidden status line also
+     tells screen readers whether it worked. */
+  var copyStatus = null;
+  var copyStatusTimer = null;
+  if (copyEnabled && codeBlocks.length) {
+    copyStatus = document.createElement("div");
+    copyStatus.className = "visually-hidden";
+    copyStatus.setAttribute("role", "status");
+    body.appendChild(copyStatus);
+  }
+
+  /* Emptied first, so the same message twice in a row is read out again. */
+  function announceCopy(message) {
+    clearTimeout(copyStatusTimer);
+    copyStatus.textContent = "";
+    copyStatusTimer = setTimeout(function () {
+      copyStatus.textContent = message;
+      copyStatusTimer = setTimeout(function () {
+        copyStatus.textContent = "";
+      }, 2000);
+    }, 100);
+  }
+
+  codeBlocks.forEach(function (pre, index) {
     var block = pre.closest(".highlight");
     if (!block) {
       block = document.createElement("div");
@@ -219,6 +246,7 @@
 
     if (copyEnabled) {
       var copyButton = document.createElement("button");
+      var copiedTimer = null;
       copyButton.type = "button";
       copyButton.className = "copy-code-button";
       copyButton.setAttribute("aria-label", body.getAttribute("data-label-copy") || "Copy code");
@@ -230,22 +258,31 @@
         var text = pre.innerText;
         var done = function () {
           copyButton.classList.add("copied");
-          setTimeout(function () {
+          announceCopy(copiedLabel);
+          clearTimeout(copiedTimer);
+          copiedTimer = setTimeout(function () {
             copyButton.classList.remove("copied");
           }, 2000);
         };
+        var failed = function () {
+          clearTimeout(copiedTimer);
+          copyButton.classList.remove("copied");
+          announceCopy(copyFailedLabel);
+        };
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(done, function () {});
+          navigator.clipboard.writeText(text).then(done, failed);
         } else {
           var area = document.createElement("textarea");
           area.value = text;
           document.body.appendChild(area);
           area.select();
+          var copied = false;
           try {
-            document.execCommand("copy");
-            done();
+            copied = document.execCommand("copy");
           } catch (e) {}
           document.body.removeChild(area);
+          if (copied) done();
+          else failed();
         }
       });
     }
@@ -261,14 +298,17 @@
         var expandButton = document.createElement("button");
         expandButton.type = "button";
         expandButton.className = "code-expand-button";
-        expandButton.textContent = expandLabel + " (" + lineCount + " lines)";
+        var expandText = expandLabel.split("{n}").join(lineCount);
+        expandButton.textContent = expandText;
+        if (!pre.id) pre.id = "code-block-" + (index + 1);
+        expandButton.setAttribute("aria-controls", pre.id);
+        expandButton.setAttribute("aria-expanded", "false");
         block.appendChild(expandButton);
         expandButton.addEventListener("click", function () {
           var collapsed = block.classList.toggle("is-collapsed");
           pre.style.maxHeight = collapsed ? collapsedHeight + "px" : "none";
-          expandButton.textContent = collapsed
-            ? expandLabel + " (" + lineCount + " lines)"
-            : collapseLabel;
+          expandButton.textContent = collapsed ? expandText : collapseLabel;
+          expandButton.setAttribute("aria-expanded", String(!collapsed));
         });
       }
     }

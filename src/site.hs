@@ -665,17 +665,19 @@ renderPager :: String -> Int -> Int -> String
 renderPager prefix cur total
   | total <= 1 = ""
   | otherwise =
-      "<nav class=\"pagination\" aria-label=\"pagination\">"
+      "<nav class=\"pagination\" aria-label=\"" ++ uiText en "uiPagination" ++ "\">"
       ++ prevLink ++ pageLinks ++ nextLink
       ++ "</nav>"
   where
+    -- 中文站的 prefix 是空串，英文站是 "en/"
+    en = not (null prefix)
     hrefFor n = if n == 1 then "/" ++ prefix ++ "index.html"
                 else "/" ++ prefix ++ "page/" ++ show n ++ "/index.html"
     prevLink = if cur > 1
-      then "<a class=\"page-link page-prev\" href=\"" ++ hrefFor (cur-1) ++ "\" rel=\"prev\">‹</a>"
+      then "<a class=\"page-link page-prev\" href=\"" ++ hrefFor (cur-1) ++ "\" rel=\"prev\" aria-label=\"" ++ uiText en "uiPrevPage" ++ "\">‹</a>"
       else ""
     nextLink = if cur < total
-      then "<a class=\"page-link page-next\" href=\"" ++ hrefFor (cur+1) ++ "\" rel=\"next\">›</a>"
+      then "<a class=\"page-link page-next\" href=\"" ++ hrefFor (cur+1) ++ "\" rel=\"next\" aria-label=\"" ++ uiText en "uiNextPage" ++ "\">›</a>"
       else ""
     pageLinks = concatMap link [1 .. total]
     link n
@@ -789,17 +791,19 @@ renderSidebarP prefix infos =
       tagLi (t, n) =
         "<li><a href=\"/" ++ prefix ++ "tags/" ++ slug t ++ ".html\">#" ++ escHTML t
         ++ "<span class=\"rail-count\">" ++ show n ++ "</span></a></li>"
-      lblTag = if null prefix then "标签" else "Tags"
-      lblSub = if null prefix then "订阅" else "Subscribe"
-      lblMail = if null prefix then "邮件" else "Email"
-  in "<aside class=\"side-rail\" aria-label=\"sidebar\">"
+      -- 中文站的 prefix 是空串，英文站是 "en/"
+      en = not (null prefix)
+      lblTag = uiText en "uiTags"
+      lblSub = uiText en "uiSubscribe"
+      lblMail = uiText en "uiEmail"
+  in "<aside class=\"side-rail\" aria-label=\"" ++ uiText en "uiSidebar" ++ "\">"
      ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblTag ++ "</h2>"
      ++ "<ul class=\"rail-tags\">" ++ tagsHtml ++ "</ul></section>"
      ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblSub ++ "</h2>"
      ++ "<ul class=\"rail-links\">"
      ++ "<li><a href=\"/" ++ prefix ++ "index.xml\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-rss\"/></svg><span>RSS</span></a></li>"
      ++ "<li><a href=\"https://github.com/" ++ githubUser ++ "\" target=\"_blank\" rel=\"noopener noreferrer\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-github\"/></svg><span>GitHub</span></a></li>"
-     ++ "<li><a href=\"mailto:mailto:chris@lesscrowds.org\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-mail\"/></svg><span>" ++ lblMail ++ "</span></a></li>"
+     ++ "<li><a href=\"mailto:" ++ authorEmail ++ "\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-mail\"/></svg><span>" ++ lblMail ++ "</span></a></li>"
      ++ "</ul></section></aside>"
 
 -- 归档列表：按年分组
@@ -847,7 +851,7 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
   let siteT = if en then enSiteTitle else siteTitle
       ctx = baseTemplateFor en
       lc  = langContext en
-      pageTitle n = if n == 1 then siteT else siteT ++ " · " ++ show n
+      pageTitle n = if n == 1 then siteT else uiTextN en "uiPageN" n
       homeHreflang =
         "<link rel=\"alternate\" hreflang=\"zh-CN\" href=\"" ++ escXML (joinUrl siteBaseUrl "/") ++ "\">\n  "
           ++ "<link rel=\"alternate\" hreflang=\"en\" href=\"" ++ escXML (joinUrl siteBaseUrl "/en/") ++ "\">"
@@ -1661,7 +1665,7 @@ renderSeriesNav :: Bool -> String -> String -> [PostInfo] -> String
 renderSeriesNav en series curUrl infos =
   let members = filter (elem series . piSeries) infos
   in if length members <= 1 then ""
-     else "<details class=\"series-nav\" open><summary><span class=\"series-label\">" ++ (if en then "Series" else "系列") ++ " &mdash; "
+     else "<details class=\"series-nav\" open><summary><span class=\"series-label\">" ++ uiText en "uiSeries" ++ " &mdash; "
        ++ esc series ++ "</span></summary><ol class=\"series-list\">"
        ++ concatMap (li curUrl) members ++ "</ol></details>"
   where
@@ -1804,14 +1808,14 @@ pandocContext item =
       -- 仅在更新时间晚于发布日期时生成「更新于」片段（空串则不输出）
       updatedHtml
         | not (null lastmod) && lastmod /= date =
-            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>" ++ (if isEnItem then "Updated" else "更新于") ++ " <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
+            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>" ++ uiText isEnItem "uiUpdated" ++ " <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
         | otherwise = ""
       bodyText = T.unpack (stringifyInlines (allInlines (itemBody item)))
       wc       = wordCountOf bodyText
       minutes  = max 1 ((wc + 227) `div` 228)
       statsHtml =
-        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>" ++ (if isEnItem then show minutes ++ " min read" else "约 " ++ show minutes ++ " 分钟") ++ "</span>"
-        ++ "<span class=\"meta-item\">" ++ show wc ++ (if isEnItem then " words" else " 字") ++ "</span>"
+        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>" ++ uiTextN isEnItem "uiReadingTime" minutes ++ "</span>"
+        ++ "<span class=\"meta-item\">" ++ uiTextN isEnItem "uiWordCount" wc ++ "</span>"
       -- 文章自带 description 优先（Hakyll 的 <> 为左优先），否则由调用方的 baseTemplateFor 提供
       descField = if null desc then mempty else constField "description" desc
   in pure $ descField
@@ -1958,6 +1962,15 @@ uiText en key = case [ if en then e else z | (k, z, e) <- uiStrings, k == key ] 
   (s : _) -> s
   []      -> key
 
+-- 带数字的文案：表里用 {n} 占位（比如「约 {n} 分钟」），这里换成实际数字。
+-- uiExpand 里的 {n} 是代码行数，由 main.js 在浏览器里替换。
+uiTextN :: Bool -> String -> Int -> String
+uiTextN en key n = go (uiText en key)
+  where
+    go ('{' : 'n' : '}' : rest) = show n ++ go rest
+    go (c : rest)               = c : go rest
+    go []                       = []
+
 uiStrings :: [(String, String, String)]
 uiStrings =
   [ ("uiSkipToContent", "跳到正文", "Skip to content")
@@ -1968,13 +1981,18 @@ uiStrings =
   , ("uiLayoutFull", "铺满全屏", "Full width")
   , ("uiLayoutDefault", "默认布局", "Default width")
   , ("uiBackToTop", "返回顶部", "Back to top")
-  , ("uiExpand", "展开", "Expand")
+  , ("uiExpand", "展开（共 {n} 行）", "Expand ({n} lines)")
   , ("uiCollapse", "收起", "Collapse")
   , ("uiCopyCode", "复制代码", "Copy code")
+  , ("uiCopied", "已复制", "Copied")
+  , ("uiCopyFailed", "复制失败", "Copy failed")
   , ("uiCloseImage", "关闭图片", "Close image")
   , ("uiImagePreview", "图片预览", "Image preview")
   , ("uiDiagramLoading", "图表加载中…", "Loading diagram…")
   , ("uiPublished", "发布于", "Published")
+  , ("uiUpdated", "更新于", "Updated")
+  , ("uiReadingTime", "约 {n} 分钟", "{n} min read")
+  , ("uiWordCount", "{n} 字", "{n} words")
   , ("uiContents", "目录", "Contents")
   , ("uiComments", "评论", "Comments")
   , ( "uiCommentsNoscript"
@@ -1987,6 +2005,15 @@ uiStrings =
   , ("uiPostNav", "文章导航", "Post navigation")
   , ("uiPrevPost", "上一篇", "Previous")
   , ("uiNextPost", "下一篇", "Next")
+  , ("uiSeries", "系列", "Series")
+  , ("uiSidebar", "侧栏", "Sidebar")
+  , ("uiTags", "标签", "Tags")
+  , ("uiSubscribe", "订阅", "Subscribe")
+  , ("uiEmail", "邮件", "Email")
+  , ("uiPagination", "分页", "Pagination")
+  , ("uiPrevPage", "上一页", "Previous page")
+  , ("uiNextPage", "下一页", "Next page")
+  , ("uiPageN", "第 {n} 页", "Page {n}")
   ]
 
 --------------------------------------------------------------------------------
