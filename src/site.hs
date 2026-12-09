@@ -780,6 +780,22 @@ escHTML :: String -> String
 escHTML = concatMap (\c -> case c of
   '<' -> "&lt;"; '>' -> "&gt;"; '&' -> "&amp;"; '"' -> "&quot;"; _ -> [c])
 
+-- 几个反复出现的 HTML 小组件，样式在 main.css 里同名的类上
+
+-- 内联图标，引用页面里 SVG sprite 的 <symbol id="i-…">
+iconSvg :: String -> String
+iconSvg name =
+  "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-" ++ name ++ "\"/></svg>"
+
+-- 侧栏卡片：小标题加内容
+railCard :: String -> String -> String
+railCard title body =
+  "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ title ++ "</h2>" ++ body ++ "</section>"
+
+-- 文章元信息行里的一项：图标加文字
+metaItemHtml :: String -> String -> String
+metaItemHtml icon body = "<span class=\"meta-item\">" ++ iconSvg icon ++ body ++ "</span>"
+
 -- 首页右侧栏：标签云 + 订阅
 renderSidebar :: [PostInfo] -> String
 renderSidebar = renderSidebarP ""
@@ -797,14 +813,15 @@ renderSidebarP prefix infos =
       lblSub = uiText en "uiSubscribe"
       lblMail = uiText en "uiEmail"
   in "<aside class=\"side-rail\" aria-label=\"" ++ uiText en "uiSidebar" ++ "\">"
-     ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblTag ++ "</h2>"
-     ++ "<ul class=\"rail-tags\">" ++ tagsHtml ++ "</ul></section>"
-     ++ "<section class=\"rail-card\"><h2 class=\"rail-title\">" ++ lblSub ++ "</h2>"
-     ++ "<ul class=\"rail-links\">"
-     ++ "<li><a href=\"/" ++ prefix ++ "index.xml\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-rss\"/></svg><span>RSS</span></a></li>"
-     ++ "<li><a href=\"https://github.com/" ++ githubUser ++ "\" target=\"_blank\" rel=\"noopener noreferrer\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-github\"/></svg><span>GitHub</span></a></li>"
-     ++ "<li><a href=\"mailto:" ++ authorEmail ++ "\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-mail\"/></svg><span>" ++ lblMail ++ "</span></a></li>"
-     ++ "</ul></section></aside>"
+     ++ railCard lblTag ("<ul class=\"rail-tags\">" ++ tagsHtml ++ "</ul>")
+     ++ railCard lblSub
+          ( "<ul class=\"rail-links\">"
+            ++ "<li><a href=\"/" ++ prefix ++ "index.xml\">" ++ iconSvg "rss" ++ "<span>RSS</span></a></li>"
+            ++ "<li><a href=\"https://github.com/" ++ githubUser ++ "\" target=\"_blank\" rel=\"noopener noreferrer\">"
+               ++ iconSvg "github" ++ "<span>GitHub</span></a></li>"
+            ++ "<li><a href=\"mailto:" ++ authorEmail ++ "\">" ++ iconSvg "mail" ++ "<span>" ++ lblMail ++ "</span></a></li>"
+            ++ "</ul>" )
+     ++ "</aside>"
 
 -- 归档列表：按年分组
 renderArchive :: [PostInfo] -> String
@@ -1652,8 +1669,7 @@ renderTermsP prefix dirName label ts
   | null ts = ""
   | otherwise =
       "<div class=\"post-" ++ dirName ++ "\">"
-      ++ "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-"
-      ++ (if dirName == "tags" then "tag" else "folder") ++ "\"/></svg>"
+      ++ iconSvg (if dirName == "tags" then "tag" else "folder")
       ++ "<span class=\"post-terms-label\">" ++ label ++ "</span>"
       ++ concatMap link ts
       ++ "</div>"
@@ -1808,13 +1824,13 @@ pandocContext item =
       -- 仅在更新时间晚于发布日期时生成「更新于」片段（空串则不输出）
       updatedHtml
         | not (null lastmod) && lastmod /= date =
-            "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-pencil\"/></svg>" ++ uiText isEnItem "uiUpdated" ++ " <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time></span>"
+            metaItemHtml "pencil" (uiText isEnItem "uiUpdated" ++ " <time datetime=\"" ++ lastmod ++ "\">" ++ lastmod ++ "</time>")
         | otherwise = ""
       bodyText = T.unpack (stringifyInlines (allInlines (itemBody item)))
       wc       = wordCountOf bodyText
       minutes  = max 1 ((wc + 227) `div` 228)
       statsHtml =
-        "<span class=\"meta-item\"><svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#i-clock\"/></svg>" ++ uiTextN isEnItem "uiReadingTime" minutes ++ "</span>"
+        metaItemHtml "clock" (uiTextN isEnItem "uiReadingTime" minutes)
         ++ "<span class=\"meta-item\">" ++ uiTextN isEnItem "uiWordCount" wc ++ "</span>"
       -- 文章自带 description 优先（Hakyll 的 <> 为左优先），否则由调用方的 baseTemplateFor 提供
       descField = if null desc then mempty else constField "description" desc

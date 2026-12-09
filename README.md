@@ -146,10 +146,55 @@ Because Cloudflare Pages' build environment cannot run GHC, the recommended setu
 
 ## Customizing
 
-- **Colors / typography**: `css/main.css` (CSS variables at the top).
+- **Colors / typography**: `css/main.css` (CSS variables at the top; see [Design tokens](#design-tokens)).
 - **Icons**: inline SVG sprite in `templates/default.html` (`<symbol id="i-...">`).
 - **Nav menu**: edit the `<nav class="nav">` block in `templates/default.html` (both `isEn` and default branches).
 - **Per-language labels**: handled in `src/site.hs` (`langContext`).
+
+### Design tokens
+
+Values shared by several components are CSS variables at the top of
+`css/main.css`. Change them there rather than in individual rules.
+
+| Variable | Value | Used by |
+|---|---|---|
+| `--radius-small` | 8px | small controls (skip link, language switch, code copy button) |
+| `--radius` | 12px | code blocks, quotes, images and admonitions in articles; series and previous/next strips |
+| `--radius-large` | 16px | sidebar cards, post cards on wide screens, cover images |
+| `--radius-pill` | 999px | tag chips, pills, round buttons |
+| `--control-size` | 36px (40px on phones) | icon buttons, pagination |
+| `--control-size-compact` | 32px | code copy button, layout switch |
+| `--card-padding` | 20px | sidebar cards |
+| `--card-padding-large` | 28px | post cards on wide screens |
+| `--card-padding-compact` | 14px 18px | series and previous/next strips |
+| `--page-top` | 72px | space above list pages |
+| `--page-top-home` | 48px | space above the home page |
+| `--page-top-article` | 64px (32px on phones) | space above articles and standalone pages |
+
+The header buttons, the code copy button, back to top and the lightbox close
+button all use `.icon-button`. A variant only sets the `--icon-button-*`
+variables (size, icon size, colors) and its own position.
+
+### Type scale
+
+| Variable | Size | Used for |
+|---|---|---|
+| `--text-display-1` | clamp(2.25rem, 4.5vw, 3rem) | article and standalone page titles |
+| `--text-display-2` | clamp(2rem, 4vw, 2.75rem) | list page titles (archive, tags, categories, series) |
+| `--text-title-1` | 1.75rem | article `h2`, post titles in lists |
+| `--text-title-2` | 1.375rem | article `h3`, related posts and comments headings |
+| `--text-title-3` | 1.125rem | article `h4` |
+| `--text-body` | 1.0625rem | article text, summaries, archive entries |
+| `--text-small` | 0.9375rem | tables, admonition titles, previous/next titles, buttons |
+| `--text-ui` | 0.875rem | navigation, pagination, table of contents, series list |
+| `--text-meta` | 0.8125rem | dates and other metadata, captions, post tags, header text buttons |
+| `--text-code` | 0.8125rem | code blocks |
+| `--text-caption` | 0.75rem | sidebar headings, tag chips, footer |
+| `--text-micro` | 0.6875rem | tag counts in the sidebar |
+
+`rem` follows the reader's default font size (usually 16px); the page body is
+18px. Sizes used in only one place, such as the site name, the article subtitle
+and the 404 page, stay in their own rules.
 
 ## License
 

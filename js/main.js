@@ -248,7 +248,7 @@
       var copyButton = document.createElement("button");
       var copiedTimer = null;
       copyButton.type = "button";
-      copyButton.className = "copy-code-button";
+      copyButton.className = "icon-button copy-code-button";
       copyButton.setAttribute("aria-label", body.getAttribute("data-label-copy") || "Copy code");
       copyButton.innerHTML =
         '<svg class="icon icon-copy" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg>' +
@@ -435,7 +435,7 @@
 
       var closeButton = document.createElement("button");
       closeButton.type = "button";
-      closeButton.className = "lightbox-close";
+      closeButton.className = "icon-button lightbox-close";
       closeButton.setAttribute("aria-label", closeLabel);
       closeButton.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg>';
 
