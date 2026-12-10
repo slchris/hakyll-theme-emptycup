@@ -503,15 +503,16 @@
       if (link && !isImageLink(link, img)) return;
       img.style.cursor = "zoom-in";
       if (link) {
+        /* The link is a Tab stop already, and Enter on it is a click: no second stop on the image */
         link.addEventListener("click", function (event) {
           event.preventDefault();
           openImage(img, link);
         });
-      } else {
-        img.addEventListener("click", function () {
-          openImage(img, img);
-        });
+        return;
       }
+      img.addEventListener("click", function () {
+        openImage(img, img);
+      });
       img.setAttribute("tabindex", "0");
       img.addEventListener("keydown", function (event) {
         if (event.key === "Enter" || event.key === " ") {
