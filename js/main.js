@@ -533,12 +533,13 @@
         console.error("mermaid render failed", error);
       }).then(function () {
         /* A block that didn't end up with a drawing is one Mermaid couldn't draw.
-           Put its source back and have the stylesheet show it as code. */
+           Put its source back and have the stylesheet show it as code, under a note. */
         nodes.forEach(function (pre) {
           var first = pre.firstElementChild;
           var drawn = !!first && first.nodeName.toLowerCase() === "svg";
-          if (!drawn) pre.textContent = pre.getAttribute("data-src") || "";
-          pre.classList.toggle("mermaid-failed", !drawn);
+          if (drawn) return;
+          pre.textContent = pre.getAttribute("data-src") || "";
+          showMermaidSource([pre], true);
         });
         fitMermaid();
         watchMermaidWidth();
@@ -595,16 +596,21 @@
       if (!source) return;
       pre.removeAttribute("data-processed");
       pre.classList.remove("mermaid-failed");
+      pre.removeAttribute("data-failed");
       pre.textContent = source;
     });
     initMermaid();
   }
 
   /* Mermaid isn't going to draw these diagrams: have the stylesheet show their
-     source as code instead of the "loading" note. */
-  function showMermaidSource(nodes) {
+     source as code instead of the "loading" note. failed means Mermaid was meant to
+     draw them and couldn't (the script didn't load, or it rejected the source); the
+     stylesheet then also puts a note above the source. Diagrams turned off get no note. */
+  var diagramFailedLabel = body.getAttribute("data-label-diagram-failed") || "";
+  function showMermaidSource(nodes, failed) {
     nodes.forEach(function (pre) {
       pre.classList.add("mermaid-failed");
+      if (failed && diagramFailedLabel) pre.setAttribute("data-failed", diagramFailedLabel);
     });
   }
 
@@ -622,11 +628,12 @@
     }
     script.onload = function () {
       mermaidLoading = false;
-      initMermaid();
+      if (window.mermaid) initMermaid();
+      else showMermaidSource(document.querySelectorAll("pre.mermaid"), true);
     };
     script.onerror = function () {
       mermaidLoading = false;
-      showMermaidSource(document.querySelectorAll("pre.mermaid"));
+      showMermaidSource(document.querySelectorAll("pre.mermaid"), true);
     };
     document.head.appendChild(script);
   }

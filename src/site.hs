@@ -2010,6 +2010,7 @@ uiStrings =
   , ("uiCloseImage", "关闭图片", "Close image")
   , ("uiImagePreview", "图片预览", "Image preview")
   , ("uiDiagramLoading", "图表加载中…", "Loading diagram…")
+  , ("uiDiagramFailed", "图表无法显示，下面是它的源码。", "This diagram couldn't be displayed. Its source is shown below.")
   , ("uiPublished", "发布于", "Published")
   , ("uiUpdated", "更新于", "Updated")
   , ("uiReadingTime", "约 {n} 分钟", "{n} min read")

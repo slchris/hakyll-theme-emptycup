@@ -1780,14 +1780,20 @@ html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed) {
   user-select: none;
 }
 
+/* The two notes, "loading" and "couldn't draw it", share one look */
+html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed)::before,
+.article-body pre.mermaid.mermaid-failed[data-failed]::before {
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-meta);
+}
+
 html.js .article-body pre.mermaid:not(:has(> svg)):not(.mermaid-failed)::before {
   content: attr(data-loading);
   position: absolute;
   top: 36px;
   left: 0;
   right: 0;
-  color: var(--muted);
-  font-size: var(--text-meta);
   text-align: center;
 }
 
@@ -1799,6 +1805,14 @@ html:not(.js) .article-body pre.mermaid,
   font-size: var(--text-code);
   line-height: 1.65;
   text-align: left;
+}
+
+/* Mermaid was meant to draw this one and couldn't: say so above the source */
+.article-body pre.mermaid.mermaid-failed[data-failed]::before {
+  content: attr(data-failed);
+  display: block;
+  margin-bottom: 12px;
+  white-space: normal;
 }
 
 /* 过宽的图由 main.js 按最小缩放比例给出固定宽度，这里负责横向滚动 */
