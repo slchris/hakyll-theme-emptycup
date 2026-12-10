@@ -169,6 +169,8 @@ Values shared by several components are CSS variables at the top of
 | `--card-padding-compact` | 14px 18px | series and previous/next strips |
 | `--page-top` | 72px (40px on phones) | space above list pages, articles and standalone pages, so their titles line up |
 | `--page-top-home` | 48px | space above the home page |
+| `--floating-offset` | 24px | distance of the back-to-top button from the bottom right corner of the window |
+| `--floating-button-size` | 42px | back-to-top button. On phones the footer keeps room for the button at its bottom (offset + size + 12px), so the button doesn't cover the footer links |
 
 The header buttons, the code copy button, back to top and the lightbox close
 button all use `.icon-button`. A variant only sets the `--icon-button-*`
