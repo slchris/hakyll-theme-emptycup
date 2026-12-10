@@ -254,28 +254,33 @@
 
     if (copyEnabled) {
       var copyButton = document.createElement("button");
-      var copiedTimer = null;
+      var resultTimer = null;
       copyButton.type = "button";
       copyButton.className = "icon-button copy-code-button";
       copyButton.setAttribute("aria-label", body.getAttribute("data-label-copy") || "Copy code");
       copyButton.innerHTML =
         '<svg class="icon icon-copy" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg>' +
-        '<svg class="icon icon-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg>';
+        '<svg class="icon icon-check" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check"/></svg>' +
+        '<svg class="icon icon-fail" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg>';
       block.appendChild(copyButton);
+      /* The result shows on the button for two seconds, a tick or (copying failed) a red cross,
+         and is read out through the status region */
+      var showResult = function (state, message) {
+        copyButton.classList.remove("copied", "copy-failed");
+        copyButton.classList.add(state);
+        announceCopy(message);
+        clearTimeout(resultTimer);
+        resultTimer = setTimeout(function () {
+          copyButton.classList.remove(state);
+        }, 2000);
+      };
       copyButton.addEventListener("click", function () {
         var text = pre.innerText;
         var done = function () {
-          copyButton.classList.add("copied");
-          announceCopy(copiedLabel);
-          clearTimeout(copiedTimer);
-          copiedTimer = setTimeout(function () {
-            copyButton.classList.remove("copied");
-          }, 2000);
+          showResult("copied", copiedLabel);
         };
         var failed = function () {
-          clearTimeout(copiedTimer);
-          copyButton.classList.remove("copied");
-          announceCopy(copyFailedLabel);
+          showResult("copy-failed", copyFailedLabel);
         };
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(text).then(done, failed);

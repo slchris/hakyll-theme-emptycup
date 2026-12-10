@@ -1832,22 +1832,35 @@ html:not(.js) .article-body pre.mermaid,
   transition: opacity 0.15s ease, color 0.15s ease;
 }
 
+/* A result (.copied, .copy-failed) stays in sight for its two seconds,
+   even when the pointer has already left the block */
 .highlight:hover .copy-code-button,
 .code-block:hover .copy-code-button,
-.copy-code-button:focus-visible {
+.copy-code-button:focus-visible,
+.copy-code-button.copied,
+.copy-code-button.copy-failed {
   opacity: 1;
 }
 
-.copy-code-button .icon-check {
+.copy-code-button .icon-check,
+.copy-code-button .icon-fail {
   display: none;
 }
 
-.copy-code-button.copied .icon-copy {
+.copy-code-button.copied .icon-copy,
+.copy-code-button.copy-failed .icon-copy {
   display: none;
 }
 
-.copy-code-button.copied .icon-check {
+.copy-code-button.copied .icon-check,
+.copy-code-button.copy-failed .icon-fail {
   display: block;
+}
+
+/* Copying failed: a red cross where the tick would be */
+.copy-code-button.copy-failed {
+  --icon-button-color: var(--adm-danger);
+  --icon-button-hover-color: var(--adm-danger);
 }
 
 @media (hover: none) {
