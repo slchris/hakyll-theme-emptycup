@@ -80,6 +80,7 @@
   var header = document.querySelector(".site-header");
   var navToggle = document.querySelector(".nav-toggle");
   if (header && navToggle) {
+    var mobileNav = header.querySelector(".mobile-nav");
     var setNav = function (open) {
       header.classList.toggle("nav-open", open);
       navToggle.setAttribute("aria-expanded", String(open));
@@ -92,8 +93,15 @@
         setNav(false);
       });
     });
+    /* Esc closes the menu. Its links are hidden once it closes, so if focus was on one of them
+       (or on nothing: Safari doesn't focus a button you click) it goes back to the menu button;
+       focus anywhere else stays where it is. */
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") setNav(false);
+      if (event.key !== "Escape" || !header.classList.contains("nav-open")) return;
+      var active = document.activeElement;
+      var lost = !active || active === document.body || (mobileNav && mobileNav.contains(active));
+      setNav(false);
+      if (lost) navToggle.focus();
     });
   }
 
