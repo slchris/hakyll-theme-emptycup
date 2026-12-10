@@ -8,6 +8,7 @@ import           System.IO.Unsafe             (unsafePerformIO)
 import           System.Environment           (lookupEnv)
 import qualified Data.Yaml                    as Yaml
 import           Data.Aeson                   (FromJSON (..), withObject, (.:?), (.!=))
+import           Data.Bits                    (shiftR, xor, (.&.))
 import           Data.Char                    (isAlpha, isDigit, isSpace, toLower)
 import           Data.List                    (intercalate, isSuffixOf, nub, sortBy)
 import qualified Data.Set                     as Set
@@ -17,7 +18,9 @@ import           Data.Time.Clock              (UTCTime)
 import           Data.Time.Format             (defaultTimeLocale, formatTime,
                                                parseTimeM)
 import           Data.Time.LocalTime          (ZonedTime)
+import           Data.Word                    (Word64, Word8)
 import qualified Data.ByteString              as ByteString
+import qualified Data.ByteString.Lazy         as LBS
 import qualified Data.Text                    as T
 import qualified Data.Text.IO                 as TIO
 import           System.Directory             (createDirectoryIfMissing,
@@ -300,6 +303,8 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
   -- 静态资源
   match "css/**"                $ route idRoute >> compile copyFileCompiler
   match "js/**"                 $ route idRoute >> compile copyFileCompiler
+  -- CSS、JS 的内容版本号（不输出文件），模板里用 $assetUrl("css/main.css")$ 取带版本号的地址
+  match ("css/**" .||. "js/**") $ version "v" $ compile $ fmap contentVersion <$> getResourceLBS
   match "lib/**"                $ route idRoute >> compile copyFileCompiler
   match "images/**"             $ route idRoute >> compile copyFileCompiler
   match "favicon-*"             $ route idRoute >> compile copyFileCompiler
@@ -1941,9 +1946,27 @@ baseTemplateFor en =
   <> optField "googleAnalyticsId" googleAnalyticsId
   <> constField "description" siteDesc
   <> constField "ogImage" (withSlash siteBaseUrl ++ "images/og-default.png")
+  <> assetUrlField
   <> langContext en
   where
     siteDesc = siteDescFor en
+
+-- 模板里的 $assetUrl("css/main.css")$ 输出 /css/main.css?v=<内容版本号>。版本号来自 rules 里 version "v"
+-- 那条规则：文件一改地址就变，浏览器和 CDN 不会拿旧缓存配新页面。路径不在那条规则里时构建直接报错。
+assetUrlField :: Context a
+assetUrlField = functionField "assetUrl" $ \args _ -> case args of
+  [path] -> do
+    v <- loadBody (setVersion (Just "v") (fromFilePath path))
+    pure ("/" ++ path ++ "?v=" ++ v)
+  _ -> fail "assetUrl 只接受一个参数：资源路径，比如 \"css/main.css\""
+
+-- 内容版本号：FNV-1a 64 位哈希的前 10 位十六进制，只用来区分同一个文件的不同版本
+contentVersion :: LBS.ByteString -> String
+contentVersion = take 10 . hex . LBS.foldl' step 0xcbf29ce484222325
+  where
+    step :: Word64 -> Word8 -> Word64
+    step acc byte = (acc `xor` fromIntegral byte) * 0x100000001b3
+    hex w = [ "0123456789abcdef" !! fromIntegral ((w `shiftR` s) .&. 0xf) | s <- [60, 56 .. 0] ]
 
 -- 站点描述（按语言，英文缺省回退中文）
 siteDescFor :: Bool -> String

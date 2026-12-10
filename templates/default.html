@@ -22,8 +22,8 @@
     })();
   </script>
   <title>$title$ - $siteTitle$</title>
-  <link rel="stylesheet" href="/css/chroma.css">
-  <link rel="stylesheet" href="/css/main.css">
+  <link rel="stylesheet" href="$assetUrl("css/chroma.css")$">
+  <link rel="stylesheet" href="$assetUrl("css/main.css")$">
   $if(hasMath)$<link rel="stylesheet" href="/lib/katex/katex.min.css">$endif$
   <link rel="canonical" href="$siteBaseUrl$$url$">
   $if(noindex)$<meta name="robots" content="noindex">$endif$
@@ -191,7 +191,7 @@
   <script defer src="/lib/katex/katex.min.js"></script>
   <script defer src="/lib/katex/auto-render.min.js"></script>$endif$
   <script>window.__emptycupMermaid = true; window.__emptycupMermaidSrc = "/js/mermaid-10.9.8.min.js";</script>
-  <script src="/js/main.js" defer></script>
+  <script src="$assetUrl("js/main.js")$" defer></script>
 
   <!-- Analytics: Google gtag (async, non-blocking) -->
   $if(googleAnalyticsId)$
