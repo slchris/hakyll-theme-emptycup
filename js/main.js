@@ -272,15 +272,27 @@
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(text).then(done, failed);
         } else {
+          /* No Clipboard API (old browsers, pages served over plain http): copy from a
+             throwaway textarea. Fixed and off to the side, so selecting it doesn't scroll
+             the page; read-only, so phones don't bring up the keyboard; 12pt, so iOS doesn't
+             zoom. Focus goes back to where it was (the button) afterwards. */
+          var focused = document.activeElement;
           var area = document.createElement("textarea");
           area.value = text;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.top = "0";
+          area.style.left = "-9999px";
+          area.style.fontSize = "12pt";
           document.body.appendChild(area);
           area.select();
+          area.setSelectionRange(0, text.length);
           var copied = false;
           try {
             copied = document.execCommand("copy");
           } catch (e) {}
           document.body.removeChild(area);
+          if (focused && focused.focus) focused.focus({ preventScroll: true });
           if (copied) done();
           else failed();
         }
