@@ -419,12 +419,10 @@ rules postFs pageFs builtUrls cardSources allTags allCats allSeries enTags enCat
         >>= loadAndApplyTemplate "templates/default.html" ctx
 
   -- 中文站页面
-  languageSite "" False "所有文章" "标签" "分类" "系列"
-    allTags allCats allSeries zhCount
+  languageSite "" False allTags allCats allSeries zhCount
 
   -- 英文站页面（/en/）
-  languageSite "en/" True "All Posts" "Tags" "Categories" "Series"
-    enTags enCats enSeries enCount
+  languageSite "en/" True enTags enCats enSeries enCount
 
   -- Sitemap 与 robots.txt
   create ["sitemap.xml"] $ do
@@ -860,12 +858,11 @@ fixedHreflang rel =
                     ++ escXML (joinUrl siteBaseUrl u) ++ "\">"
   in link "zh-CN" zhU ++ "\n  " ++ link "en" enU
 
--- 生成某类 taxonomy 的总览页 + 每个 term 页
--- 为一种语言生成首页 / 分页 / RSS / 归档 / 分类法页面
-languageSite :: String -> Bool -> String -> String -> String -> String
-             -> [String] -> [String] -> [String] -> Int -> Rules ()
-languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSeries postCount = do
+-- 为一种语言生成首页 / 分页 / RSS / 归档 / 分类法页面，页面上的文字都从 uiStrings 取
+languageSite :: String -> Bool -> [String] -> [String] -> [String] -> Int -> Rules ()
+languageSite prefix en eTags eCats eSeries postCount = do
   let siteT = if en then enSiteTitle else siteTitle
+      allPostsLabel = uiText en "uiAllPosts"
       ctx = baseTemplateFor en
       lc  = langContext en
       pageTitle n = if n == 1 then siteT else uiTextN en "uiPageN" n
@@ -909,9 +906,7 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
               pager = renderPager prefix n total
               sidebar = renderSidebarP prefix infos
           list <- renderPostListP prefix itemTpl chunk
-          let pageDesc = (if en then "Page " ++ show n ++ " of " else "第 " ++ show n ++ " 页：")
-                         ++ (if en then enSiteTitle else siteTitle)
-                         ++ (if en then " — all posts" else " — 全部文章")
+          let pageDesc = uiTextWith en "uiPageDesc" [("n", show n), ("site", siteT)]
           makeItem ""
             >>= loadAndApplyTemplate "templates/home.html"
                   ( ctx <> constField "posts" list
@@ -948,14 +943,10 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
   create [fromFilePath (prefix ++ "404.html")] $ do
     route idRoute
     compile $ do
-      let (title404, msg404, homeLabel) =
-            (if en
-               then ( "Page not found"
-                    , "The page you requested does not exist. It may have been moved or deleted."
-                    , "Back to home" )
-               else ("页面未找到", "你访问的页面不存在，可能已被移动或删除。", "返回首页")) :: (String, String, String)
+      let title404 = uiText en "uiNotFound"
+          msg404 = uiText en "uiNotFoundText"
           bodyHtml = "<div class=\"list-page not-found\"><h1 class=\"page-title\">" ++ title404
-            ++ "</h1><p>" ++ msg404 ++ "</p><p><a href=\"/" ++ prefix ++ "\">" ++ homeLabel
+            ++ "</h1><p>" ++ msg404 ++ "</p><p><a href=\"/" ++ prefix ++ "\">" ++ uiText en "uiBackHome"
             ++ "</a></p></div>"
       makeItem bodyHtml
         >>= loadAndApplyTemplate "templates/default.html"
@@ -965,10 +956,11 @@ languageSite prefix en allPostsLabel tagLabel catLabel serLabel eTags eCats eSer
              <> constField "noindex" "1" )
 
   -- 分类法
-  taxonomyPages prefix en "tags" tagLabel piTags eTags
-  taxonomyPages prefix en "categories" catLabel piCategories eCats
-  taxonomyPages prefix en "series" serLabel piSeries eSeries
+  taxonomyPages prefix en "tags" (uiText en "uiTags") piTags eTags
+  taxonomyPages prefix en "categories" (uiText en "uiCategories") piCategories eCats
+  taxonomyPages prefix en "series" (uiText en "uiSeries") piSeries eSeries
 
+-- 生成某类 taxonomy 的总览页 + 每个 term 页
 taxonomyPages :: String -> Bool -> String -> String -> (PostInfo -> [String]) -> [String] -> Rules ()
 taxonomyPages prefix en dirName label extractor allTerms = do
   -- 总览页 <prefix>dir.html
@@ -992,13 +984,14 @@ taxonomyPages prefix en dirName label extractor allTerms = do
       infos <- loadPostInfosFor en
       itemTpl <- loadBody "templates/post-item.html"
       let matched = filter (\p -> term `elem` extractor p) infos
+          termTitle = uiTextWith en "uiTermTitle" [("label", label), ("term", term)]
       list <- renderPostListP prefix itemTpl matched
       makeItem ""
         >>= loadAndApplyTemplate "templates/list.html"
-              ( baseTemplateFor en <> constField "title" (if en then label ++ ": " ++ term else label ++ "：" ++ term)
+              ( baseTemplateFor en <> constField "title" termTitle
              <> constField "items" ("<div class=\"post-list\">" ++ list ++ "</div>") )
         >>= loadAndApplyTemplate "templates/default.html"
-              (baseTemplateFor en <> constField "title" (if en then label ++ ": " ++ term else label ++ "：" ++ term))
+              (baseTemplateFor en <> constField "title" termTitle)
 
 
 termCounts :: (PostInfo -> [String]) -> [PostInfo] -> [(String, Int)]
@@ -1978,14 +1971,20 @@ uiText en key = case [ if en then e else z | (k, z, e) <- uiStrings, k == key ] 
   (s : _) -> s
   []      -> key
 
--- 带数字的文案：表里用 {n} 占位（比如「约 {n} 分钟」），这里换成实际数字。
--- uiExpand 里的 {n} 是代码行数，由 main.js 在浏览器里替换。
-uiTextN :: Bool -> String -> Int -> String
-uiTextN en key n = go (uiText en key)
+-- 带占位符的文案：表里用 {名字} 占位（比如「约 {n} 分钟」「{label}：{term}」），这里换成给定的值；
+-- 没给值的占位符原样保留。uiExpand 里的 {n} 是代码行数，由 main.js 在浏览器里替换。
+uiTextWith :: Bool -> String -> [(String, String)] -> String
+uiTextWith en key vars = go (uiText en key)
   where
-    go ('{' : 'n' : '}' : rest) = show n ++ go rest
-    go (c : rest)               = c : go rest
-    go []                       = []
+    go ('{' : rest)
+      | (nm, '}' : after) <- break (== '}') rest
+      , Just val <- lookup nm vars = val ++ go after
+    go (c : rest) = c : go rest
+    go []         = []
+
+-- 只有一个数字 {n} 的常见情况
+uiTextN :: Bool -> String -> Int -> String
+uiTextN en key n = uiTextWith en key [("n", show n)]
 
 uiStrings :: [(String, String, String)]
 uiStrings =
@@ -2030,6 +2029,16 @@ uiStrings =
   , ("uiPrevPage", "上一页", "Previous page")
   , ("uiNextPage", "下一页", "Next page")
   , ("uiPageN", "第 {n} 页", "Page {n}")
+  -- 列表页、分类法页和 404 页
+  , ("uiAllPosts", "所有文章", "All Posts")
+  , ("uiCategories", "分类", "Categories")
+  , ("uiTermTitle", "{label}：{term}", "{label}: {term}")
+  , ("uiPageDesc", "第 {n} 页：{site} — 全部文章", "Page {n} of {site} — all posts")
+  , ("uiNotFound", "页面未找到", "Page not found")
+  , ( "uiNotFoundText"
+    , "你访问的页面不存在，可能已被移动或删除。"
+    , "The page you requested does not exist. It may have been moved or deleted." )
+  , ("uiBackHome", "返回首页", "Back to home")
   ]
 
 --------------------------------------------------------------------------------

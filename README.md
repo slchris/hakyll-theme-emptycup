@@ -149,7 +149,7 @@ Because Cloudflare Pages' build environment cannot run GHC, the recommended setu
 - **Colors / typography**: `css/main.css` (CSS variables at the top; see [Design tokens](#design-tokens)).
 - **Icons**: inline SVG sprite in `templates/default.html` (`<symbol id="i-...">`).
 - **Nav menu**: edit the `<nav class="nav">` block in `templates/default.html` (both `isEn` and default branches).
-- **Per-language labels**: handled in `src/site.hs` (`langContext`).
+- **UI text**: labels, button text and the text of generated pages (archive, taxonomy, pagination, 404) are rows in `uiStrings` in `src/site.hs`, Chinese and English side by side. Placeholders such as `{n}` are filled in by `uiTextWith`. Site titles and the language switch come from `langContext`.
 
 ### Design tokens
 
