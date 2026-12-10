@@ -16,7 +16,6 @@ executable site
                   , directory
                   , process
                   , bytestring
-                  , hashable
                   , time
                   , yaml
                   , aeson

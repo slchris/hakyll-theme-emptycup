@@ -2,7 +2,7 @@
 
 module Main (main) where
 
-import           Control.Exception            (IOException, try)
+import           Control.Exception            (IOException, finally, try)
 import           Control.Monad                (forM, forM_)
 import           System.IO.Unsafe             (unsafePerformIO)
 import           System.Environment           (lookupEnv)
@@ -18,17 +18,17 @@ import           Data.Time.Format             (defaultTimeLocale, formatTime,
                                                parseTimeM)
 import           Data.Time.LocalTime          (ZonedTime)
 import qualified Data.ByteString              as ByteString
-import           Data.Hashable                (hash)
 import qualified Data.Text                    as T
 import qualified Data.Text.IO                 as TIO
 import           System.Directory             (createDirectoryIfMissing,
                                                doesDirectoryExist, doesFileExist,
-                                               listDirectory)
+                                               getTemporaryDirectory, listDirectory,
+                                               removeFile)
 import           System.FilePath              (dropExtension, takeBaseName,
                                                takeDirectory, takeExtension,
                                                takeFileName, (</>))
 import           System.Exit                  (ExitCode (..))
-import           System.IO                    (hPutStrLn, stderr)
+import           System.IO                    (hClose, hPutStrLn, openTempFile, stderr)
 import           System.Process               (readProcessWithExitCode)
 import           Text.Pandoc                  (runPure)
 import           Text.Pandoc.Definition
@@ -728,10 +728,9 @@ firstLocalImagePath srcFp raw =
 
 -- 生成 1200x630 的 JPEG 社交卡片（兼容不支持 webp 的社交平台）
 makeSocialCardBytes :: FilePath -> IO ByteString.ByteString
-makeSocialCardBytes src = do
-  let tmp = "/tmp/hakyll-ogcard-" ++ show (abs (hash src :: Int)) ++ ".jpg"
-      -- 缩放到 1200x630 并裁切成 1.91:1，jpeg q85
-      args = [ src, "-resize", "1200x630^", "-gravity", "center",
+makeSocialCardBytes src = withTempOutput "hakyll-ogcard.jpg" $ \tmp -> do
+  -- 缩放到 1200x630 并裁切成 1.91:1，jpeg q85
+  let args = [ src, "-resize", "1200x630^", "-gravity", "center",
                "-extent", "1200x630", "-quality", "85", tmp ]
   r <- tryMagick "magick" args
   ok <- case r of
@@ -744,7 +743,14 @@ makeSocialCardBytes src = do
           hPutStrLn stderr ("[warn] 生成社交卡片失败: " ++ src ++ " (" ++ e ++ ")")
           pure False
   if ok
-    then ByteString.readFile tmp
+    then do
+      bs <- ByteString.readFile tmp
+      -- 报了成功、临时文件却是空的（比如多帧的图被拆成 -0.jpg、-1.jpg 几个文件写出）：当作失败，回退原图
+      if ByteString.null bs
+        then do
+          hPutStrLn stderr ("[warn] 生成社交卡片失败: " ++ src ++ " (ImageMagick 没有写出图片)")
+          ByteString.readFile src
+        else pure bs
     else ByteString.readFile src
   where
     tryMagick bin a = do
@@ -2103,9 +2109,8 @@ webpDest fp =
 -- 用 ImageMagick 生成 webp 展示图字节（>1400 缩到 1400，q82）
 -- 兼容 ImageMagick 7（magick）与 6（convert）
 makeWebpBytes :: FilePath -> IO ByteString.ByteString
-makeWebpBytes src = do
-  let tmp = "/tmp/hakyll-webp-" ++ show (abs (hash src :: Int)) ++ ".webp"
-      args = [ src, "-resize", "1400x>", "-quality", "82", tmp ]
+makeWebpBytes src = withTempOutput "hakyll-webp.webp" $ \tmp -> do
+  let args = [ src, "-resize", "1400x>", "-quality", "82", tmp ]
   r <- tryMagick "magick" args
   ok <- case r of
     Right _ -> pure True
@@ -2117,8 +2122,14 @@ makeWebpBytes src = do
           hPutStrLn stderr ("[warn] ImageMagick 失败，回退原图: " ++ src ++ " (" ++ e ++ ")")
           pure False
   if ok
-    then do bs <- ByteString.readFile tmp
-            ByteString.length bs `seq` pure bs
+    then do
+      bs <- ByteString.readFile tmp
+      -- 报了成功、临时文件却是空的（比如多帧的图被拆成几个文件写出）：当作失败，回退原图
+      if ByteString.null bs
+        then do
+          hPutStrLn stderr ("[warn] ImageMagick 没有写出图片，回退原图: " ++ src)
+          ByteString.readFile src
+        else pure bs
     -- 回退：直接用原图字节（保留原扩展名内容，浏览器多能识别）
     else ByteString.readFile src
   where
@@ -2128,6 +2139,15 @@ makeWebpBytes src = do
         Left ex            -> Left (show ex)
         Right (ExitSuccess, _, _) -> Right ()
         Right (_, _, err)  -> Left (if err == "" then bin ++ " 失败" else err)
+
+-- ImageMagick 的输出先写进临时文件：每次调用单独建一个（openTempFile 保证不重名），读完就删。
+-- 同时跑的几份构建各用各的文件，不会读到别人写了一半的图。
+withTempOutput :: String -> (FilePath -> IO a) -> IO a
+withTempOutput fileName act = do
+  tmpDir <- getTemporaryDirectory
+  (tmpPath, h) <- openTempFile tmpDir fileName
+  hClose h
+  act tmpPath `finally` (try (removeFile tmpPath) :: IO (Either IOException ()))
 
 --------------------------------------------------------------------------------
 -- Hakyll 配置
