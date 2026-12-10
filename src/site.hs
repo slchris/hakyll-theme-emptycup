@@ -734,8 +734,10 @@ firstLocalImagePath srcFp raw =
 -- 生成 1200x630 的 JPEG 社交卡片（兼容不支持 webp 的社交平台）
 makeSocialCardBytes :: FilePath -> IO ByteString.ByteString
 makeSocialCardBytes src = withTempOutput "hakyll-ogcard.jpg" $ \tmp -> do
+  -- 读进来后只留第一帧（-delete 1--1）：动图直接写成 JPEG 会被拆成 -0.jpg、-1.jpg 几个文件。
+  -- 不用「源图[0]」的写法：加了方括号，文件名里的 %d 之类会被当成序列格式，反而读不到原图。
   -- 缩放到 1200x630 并裁切成 1.91:1，jpeg q85
-  let args = [ src, "-resize", "1200x630^", "-gravity", "center",
+  let args = [ src, "-delete", "1--1", "-resize", "1200x630^", "-gravity", "center",
                "-extent", "1200x630", "-quality", "85", tmp ]
   r <- tryMagick "magick" args
   ok <- case r of
@@ -750,12 +752,16 @@ makeSocialCardBytes src = withTempOutput "hakyll-ogcard.jpg" $ \tmp -> do
   if ok
     then do
       bs <- ByteString.readFile tmp
-      -- 报了成功、临时文件却是空的（比如多帧的图被拆成 -0.jpg、-1.jpg 几个文件写出）：当作失败，回退原图
-      if ByteString.null bs
-        then do
-          hPutStrLn stderr ("[warn] 生成社交卡片失败: " ++ src ++ " (ImageMagick 没有写出图片)")
+      -- 命令报了成功也要看写出来的文件：得是 1200x630 的 JPEG，不是就当作失败，回退原图
+      case jpegSize bs of
+        Just (1200, 630) -> pure bs
+        other -> do
+          let why = case other of
+                Just (w, h) -> "写出的图是 " ++ show w ++ "x" ++ show h ++ "，不是 1200x630"
+                Nothing | ByteString.null bs -> "ImageMagick 没有写出图片"
+                        | otherwise          -> "写出的不是 JPEG"
+          hPutStrLn stderr ("[warn] 生成社交卡片失败: " ++ src ++ " (" ++ why ++ ")")
           ByteString.readFile src
-        else pure bs
     else ByteString.readFile src
   where
     tryMagick bin a = do
@@ -764,6 +770,27 @@ makeSocialCardBytes src = withTempOutput "hakyll-ogcard.jpg" $ \tmp -> do
         Left ex                   -> Left (show ex)
         Right (ExitSuccess, _, _) -> Right ()
         Right (_, _, err)         -> Left (if err == "" then bin ++ " 失败" else err)
+
+-- JPEG 的宽、高：从文件头起逐段往后跳，读第一个 SOF 段（C0–CF，C4、C8、CC 除外）里记的尺寸。
+-- 不是 JPEG、文件不完整，或者 SOF 之前就到了图像数据，都给 Nothing
+jpegSize :: ByteString.ByteString -> Maybe (Int, Int)
+jpegSize bs
+  | ByteString.take 2 bs /= ByteString.pack [0xFF, 0xD8] = Nothing
+  | otherwise = segment 2
+  where
+    total = ByteString.length bs
+    byte i = fromIntegral (ByteString.index bs i) :: Int
+    word i = byte i * 256 + byte (i + 1)
+    -- i 指向标记前的 0xFF；标记后的两个字节是段长，段长把这两个字节也算在内
+    segment i
+      | i + 4 > total || byte i /= 0xFF = Nothing
+      | m == 0xFF = segment (i + 1)                              -- 填充字节
+      | m == 0x01 || (m >= 0xD0 && m <= 0xD7) = segment (i + 2)  -- 不带段长的标记
+      | m >= 0xC0 && m <= 0xCF && m `notElem` [0xC4, 0xC8, 0xCC] =
+          if i + 9 <= total then Just (word (i + 7), word (i + 5)) else Nothing
+      | m == 0xD9 || m == 0xDA || word (i + 2) < 2 = Nothing
+      | otherwise = segment (i + 2 + word (i + 2))
+      where m = byte (i + 1)
 
 -- 从 markdown/org 源找第一张本地位图
 firstLocalImage :: String -> Maybe String
